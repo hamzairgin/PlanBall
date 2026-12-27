@@ -8,7 +8,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261226_charfix3';
+} from './constants.js?v=20261227_aigkfix';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -23,13 +23,13 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261226_charfix3';
+} from './math.js?v=20261227_aigkfix';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261226_charfix3';
+} from './kits.js?v=20261227_aigkfix';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;
@@ -198,6 +198,7 @@ export class MatchSimulation {
         gkDiveCooldown: 0,
         gkDiveDir: 0,
         bumpCooldown: 0,
+        aiShotCooldown: 0,
         plan: null,
         curveTable: null,
         curveDist: 0,
@@ -254,6 +255,7 @@ export class MatchSimulation {
           gkDiveCooldown: 0,
           gkDiveDir: 0,
           bumpCooldown: 0,
+          aiShotCooldown: 0,
           plan: null,
           firstTimeShot: null,
           ftsOriginX: 0,
@@ -926,6 +928,7 @@ export class MatchSimulation {
       p.ready = p.role === 'gk';
       p.vx *= 0.25;
       p.vz *= 0.25;
+      if (p.aiShotCooldown > 0) p.aiShotCooldown -= 1;
     }
     // Keep ball momentum gently damped into next planning phase across all arenas.
     if (!this.ball.ownerId) {
@@ -1053,6 +1056,7 @@ export class MatchSimulation {
       player.gkBallMode = null;
     }
     this.ball.ownerId = null;
+    this.ball.lastShooterId = isShoot ? player.id : null;
     this._recordBallTouch(player);
     this.ball.kickImmunityId = player.id;
     this.ball.kickImmunityTimer = PHYSICS.KICK_IMMUNITY_TIME;
@@ -1095,10 +1099,11 @@ export class MatchSimulation {
       gk.x = curArc.x;
       gk.facing = curArc.facing;
 
-      // Two-Phase AI GK reaction:
-      // Phase 1 (far/early): stay on feet and shuffle laterally to align with predicted crossing Z.
-      // Phase 2 (close window): decisive late vertical jump or angled reach dive.
+      // Two-Phase AI GK reaction (time-to-intercept physics):
+      // Phase 1 (far/early): stay on feet and sprint laterally to reach predicted crossing Z ahead of the ball.
+      // Phase 2 (close window): decisive vertical jump (with subtle lateral drift) or angled reach dive.
       gk._aiTrackingShot = false;
+      gk._aiShotLongFactor = 0;
       if (gk.isBot) {
         const oppScale = gk.team === 'red' ? clamp(this.aiDifficulty, 0.9, 1.28) : 1.0;
         const gkDelay = PHYSICS.GK_AI_REACTION_DELAY / oppScale;
@@ -1113,9 +1118,14 @@ export class MatchSimulation {
           const distToGoal = Math.abs(curArc.x - this.ball.x);
           const effVx = Math.max(1.5, liveVxToward > 1.2 ? liveVxToward : vxToward);
           const timeToGoal = distToGoal / effVx;
-          if (timeToGoal < 1.85) {
+          if (timeToGoal < 2.6) {
             trackingShot = true;
             gk._aiTrackingShot = true;
+            gk._aiShotLongFactor = clamp(
+              (distToGoal - this.pitch.penaltyL) / Math.max(1, this.pitch.halfL * 0.85),
+              0,
+              1
+            );
             let predictedZ = this.ball.z + this.ball.vz * timeToGoal * 0.96;
             // If ball is actively following a curved Bezier path, sample horizontal curve intercept!
             if (this.ball.curveActive && this.ball.curveTable) {
@@ -1123,7 +1133,7 @@ export class MatchSimulation {
               const startD = this.ball.curveDist || 0;
               let bestDx = Infinity;
               let bestPt = null;
-              const steps = 20;
+              const steps = 24;
               for (let s = 0; s <= steps; s++) {
                 const sd = startD + ((totalL - startD) * s) / steps;
                 const pt = this.ball.curveTable.sampleAtDistance(sd);
@@ -1137,12 +1147,15 @@ export class MatchSimulation {
               // Extrapolate along end tangent if the planned curve finishes short of the goal line
               if (bestPt && bestDx > 0.45 && Math.abs(bestPt.tx) > 0.12) {
                 const remainT = (curArc.x - bestPt.x) / bestPt.tx;
-                if (remainT > 0 && remainT < 14) {
+                if (remainT > 0 && remainT < 18) {
                   predictedZ = bestPt.z + bestPt.tz * remainT;
                 }
               }
             }
-            predictedZ += Math.sin(this.simTime * 2.4 + (gk.team === 'blue' ? 0 : 1.7)) * (0.06 / oppScale);
+            // Only apply subtle human-like lateral wobble at close range; track cleanly on long shots!
+            if (distToGoal <= this.pitch.penaltyL * 1.1) {
+              predictedZ += Math.sin(this.simTime * 2.4 + (gk.team === 'blue' ? 0 : 1.7)) * (0.03 / oppScale);
+            }
             targetZ = clamp(predictedZ, -maxZ, maxZ);
 
             // Predict vertical crossing height at timeToGoal (with single ground bounce approximation)
@@ -1162,7 +1175,7 @@ export class MatchSimulation {
             const diveTriggerDist = Math.max(6.2, this.pitch.penaltyL * 1.15);
             const inLateWindow =
               timeToGoal > 0.02 &&
-              ((distToGoal <= diveTriggerDist && timeToGoal <= 0.46) || timeToGoal <= 0.42);
+              (timeToGoal <= 0.44 || (distToGoal <= diveTriggerDist && timeToGoal <= 0.48));
             const readyToAct =
               gk.gkDiveCooldown <= 0 &&
               gk.gkDiveTimer <= 0 &&
@@ -1170,9 +1183,9 @@ export class MatchSimulation {
               (gk.gkRecoverTimer || 0) <= 0;
 
             if (inLateWindow && readyToAct) {
-              if (Math.abs(targetZ - gk.z) <= 1.35 && predictedY >= 1.32 && predictedY <= barY + 0.14) {
+              if (Math.abs(targetZ - gk.z) <= 1.3 && predictedY >= 1.25 && predictedY <= barY + 0.2) {
                 this._triggerGkDive(gk, 0, true);
-              } else if (Math.abs(targetZ - gk.z) > 0.52 && Math.max(vxToward, liveVxToward) > 6.2) {
+              } else if (Math.abs(targetZ - gk.z) > 0.42 && Math.max(vxToward, liveVxToward) > 5.5) {
                 this._triggerGkDive(gk, Math.sign(targetZ - gk.z), false);
               }
             }
@@ -1209,14 +1222,19 @@ export class MatchSimulation {
         gk.gkRecoverTimer = Math.max(0, gk.gkRecoverTimer - dt);
         desiredVz = 0;
         rate = PHYSICS.GK_DECEL * 1.8;
+      } else if (gk.isBot && (gk.gkJumpTimer || 0) > 0 && gk.gkUseTarget) {
+        // Subtle lateral drift during vertical leap to cover top-corner aerial finishes
+        const diff = gk.gkTargetZ - gk.z;
+        desiredVz = clamp(diff * 8.0, -4.8, 4.8);
+        rate = PHYSICS.GK_ACCEL * 1.8;
       } else if (gk.gkUseTarget) {
         const diff = gk.gkTargetZ - gk.z;
         if (gk.isBot && gk._aiTrackingShot) {
-          const oppScale = gk.team === 'red' ? clamp(this.aiDifficulty, 0.95, 1.22) : 1.0;
-          const aiSpeed = PHYSICS.GK_SPEED * 1.26 * oppScale;
-          desiredVz = clamp(diff * 7.8, -aiSpeed, aiSpeed);
+          const oppScale = gk.team === 'red' ? clamp(this.aiDifficulty, 0.95, 1.24) : 1.0;
+          const aiSpeed = PHYSICS.GK_SPEED * lerp(1.32, 1.76, gk._aiShotLongFactor || 0) * oppScale;
+          desiredVz = clamp(diff * 10.5, -aiSpeed, aiSpeed);
           const speedingUp = Math.abs(desiredVz) > Math.abs(gk.vz) && (gk.vz === 0 || Math.sign(desiredVz) === Math.sign(gk.vz));
-          rate = speedingUp ? PHYSICS.GK_ACCEL * 1.4 : PHYSICS.GK_DECEL * 1.2;
+          rate = speedingUp ? PHYSICS.GK_ACCEL * 2.0 : PHYSICS.GK_DECEL * 1.4;
         } else {
           desiredVz = clamp(diff * 5.2, -PHYSICS.GK_SPEED, PHYSICS.GK_SPEED);
           const speedingUp = Math.abs(desiredVz) > Math.abs(gk.vz) && (gk.vz === 0 || Math.sign(desiredVz) === Math.sign(gk.vz));
@@ -1536,20 +1554,9 @@ export class MatchSimulation {
         this.ball.vz *= drag;
       }
 
-      // Vertical bounce physics + Halısaha overhead net ceiling + backspin brake on landing
+      // Vertical bounce physics + backspin brake on landing (open sky in all arenas)
       this.ball.vy -= PHYSICS.GRAVITY * dt;
       this.ball.y += this.ball.vy * dt;
-      if (this.arena === 'halisaha' && !this.realisticRules) {
-        const ceilY = (PHYSICS.HALISAHA_CEILING_Y || 5.4) - PHYSICS.BALL_RADIUS;
-        if (this.ball.y >= ceilY && this.ball.vy > 0) {
-          this.ball.y = ceilY;
-          this.ball.vy = -this.ball.vy * 0.42;
-          this.ball.vx *= 0.82;
-          this.ball.vz *= 0.82;
-          this.ball.curveActive = false;
-          this._emit('bounce', { x: this.ball.x, z: this.ball.z });
-        }
-      }
       if (this.ball.y <= PHYSICS.BALL_RADIUS) {
         this.ball.y = PHYSICS.BALL_RADIUS;
         if (this.ball.vy < -2.2) {
@@ -1636,31 +1643,17 @@ export class MatchSimulation {
   }
 
   _resolveBallGoalkeepers() {
-    const barY = this.pitch.goalHeight || 3.15;
-    const ballSpd = Math.hypot(this.ball.vx, this.ball.vz);
-    const absZFrac = Math.abs(this.ball.z) / Math.max(1, this.pitch.goalHalfW);
-    const yFrac = this.ball.y / barY;
-    // Extreme top-corner ("90" / top-bins) high-speed shots can slip past outstretched fingertips
-    const isTopCorner90 = absZFrac >= 0.79 && yFrac >= 0.72 && ballSpd >= 16.0;
-
     for (const gk of this.players) {
       if (gk.role !== 'gk') continue;
       if (gk.id === this.ball.kickImmunityId && this.ball.kickImmunityTimer > 0) continue;
       const isJumping = (gk.gkJumpTimer || 0) > 0;
       const isDiving = gk.gkDiveTimer > 0;
-      // Generous aerial reach for normal/central shots, calibrated fingertip envelope on extreme 90s
-      let reachH = isJumping
-        ? (PHYSICS.GK_JUMP_REACH_HEIGHT || 3.24)
+      // Full physics-based GK reach envelope — no artificial top-corner nerf!
+      const reachH = isJumping
+        ? (PHYSICS.GK_JUMP_REACH_HEIGHT || 3.35)
         : isDiving
-          ? (PHYSICS.GK_DIVE_REACH_HEIGHT || 3.04)
+          ? (PHYSICS.GK_DIVE_REACH_HEIGHT || 3.18)
           : PHYSICS.GK_REACH_HEIGHT;
-      if (isTopCorner90) {
-        if (isDiving) {
-          reachH = Math.min(reachH, 2.52);
-        } else if (isJumping && Math.abs(this.ball.z - gk.z) > 0.55) {
-          reachH = Math.min(reachH, 2.68);
-        }
-      }
       if (this.ball.y > reachH) continue;
       let dist;
       let dx;
@@ -1677,7 +1670,7 @@ export class MatchSimulation {
           bz = gk.z + arc.tz * 0.65;
         } else {
           const d = Math.sign(gk.gkDiveDir);
-          const diveReach = isTopCorner90 ? 0.8 : 1.28;
+          const diveReach = 1.34;
           ax = gk.x - arc.tx * d * 0.15;
           az = gk.z - arc.tz * d * 0.15;
           bx = gk.x + arc.tx * d * diveReach;
@@ -1686,20 +1679,28 @@ export class MatchSimulation {
         dist = minDistToSegment(ax, az, bx, bz, this.ball.x, this.ball.z);
         dx = this.ball.x - gk.x;
         dz = this.ball.z - gk.z;
-        minDist = PHYSICS.BALL_RADIUS + gk.radius * (isTopCorner90 ? 0.82 : 1.02);
+        minDist = PHYSICS.BALL_RADIUS + gk.radius * 1.06;
       } else {
         dx = this.ball.x - gk.x;
         dz = this.ball.z - gk.z;
         dist = Math.hypot(dx, dz);
         if (isJumping) {
-          minDist = PHYSICS.BALL_RADIUS + (isTopCorner90 ? gk.radius * 0.72 : gk.radius + 0.3);
+          minDist = PHYSICS.BALL_RADIUS + gk.radius + 0.34;
         } else {
-          minDist = PHYSICS.BALL_RADIUS + gk.radius + 0.16;
+          minDist = PHYSICS.BALL_RADIUS + gk.radius + 0.2;
         }
       }
 
       if (dist < minDist) {
         const fromTeammate = (this.ball.lastTouch?.team || this.ball.lastTouchTeam) === gk.team;
+        if (!fromTeammate) {
+          const shooterId = this.ball.lastShooterId || this.ball.lastTouch?.playerId;
+          const shooter = shooterId ? this.players.find((pl) => pl.id === shooterId) : null;
+          if (shooter && shooter.isBot && shooter.team !== gk.team) {
+            shooter.aiShotCooldown = 1;
+          }
+        }
+        this.ball.lastShooterId = null;
         this.ball.ownerId = gk.id;
         this.ball.curveActive = false;
         this.ball.trail = [];
@@ -1774,6 +1775,12 @@ export class MatchSimulation {
         const ballSpd = Math.hypot(this.ball.vx, this.ball.vz);
         // Very fast rocket shots bounce off defenders' bodies cleanly instead of magically gluing
         if (ballSpd > PHYSICS.BLOCK_SPEED_THRESHOLD && p.team !== this.ball.lastTouchTeam) {
+          const shooterId = this.ball.lastShooterId || this.ball.lastTouch?.playerId;
+          const shooter = shooterId ? this.players.find((pl) => pl.id === shooterId) : null;
+          if (shooter && shooter.isBot && shooter.team !== p.team) {
+            shooter.aiShotCooldown = 1;
+          }
+          this.ball.lastShooterId = null;
           const nx = dist > 1e-5 ? dx / dist : 1;
           const nz = dist > 1e-5 ? dz / dist : 0;
           this.ball.x = p.x + nx * (minDist + 0.08);
@@ -1790,6 +1797,7 @@ export class MatchSimulation {
           p.bumpAnim = 1.0;
           this._emit('bump', { x: this.ball.x, z: this.ball.z, intensity: 0.7 });
         } else {
+          this.ball.lastShooterId = null;
           this.ball.ownerId = p.id;
           this._recordBallTouch(p);
           this.ball.curveActive = false;
@@ -2140,6 +2148,10 @@ export class MatchSimulation {
         }
 
         let plan = null;
+        const oppGkForFts = this.players.find((pl) => pl.team !== team && pl.role === 'gk');
+        const ownerDistToGk = ctx.owner && oppGkForFts ? dist2D(ctx.owner.x, ctx.owner.z, oppGkForFts.x, oppGkForFts.z) : 99;
+        const ownerOnFlank = ctx.owner ? Math.abs(ctx.owner.z) >= this.pitch.goalHalfW * 0.85 : false;
+        const ftsProb = (ownerDistToGk < 4.5 || ownerOnFlank) ? 0.92 : 0.72;
         if (this.ball.ownerId === p.id) {
           plan = this._aiPlanBallCarrier(p, ctx);
         } else if (
@@ -2147,7 +2159,7 @@ export class MatchSimulation {
           ctx.owner &&
           isInOpponentPenaltyBox(p, this.pitch, this.sidesSwapped) &&
           dist2D(p.x, p.z, ctx.owner.x, ctx.owner.z) <= PHYSICS.MAX_PASS_RANGE * 0.92 &&
-          Math.random() < 0.72
+          Math.random() < ftsProb
         ) {
           // Bot inside opponent's penalty box can arm a first-time volley ("Gelişine Şut")!
           plan = this._aiPlanFirstTimeShot(p, ctx);
@@ -2644,11 +2656,34 @@ export class MatchSimulation {
     );
   }
 
+  _evaluateMateShotOpenness(tx, tz, goalX, oppGk, opps) {
+    const angleDeg = computeGoalAngleDeg(tx, tz, goalX, this.pitch.goalHalfW);
+    if (angleDeg < 22.0) return { open: false, score: 0 };
+    const farZ = oppGk && oppGk.z > 0 ? -this.pitch.goalHalfW * 0.72 : this.pitch.goalHalfW * 0.72;
+    const gkSep = oppGk ? Math.abs(tz - oppGk.z) : this.pitch.goalHalfW;
+    const lanePlan = buildPlanFromAim({ x: tx, z: tz }, { x: goalX, z: farZ }, 'shoot', this.pitch, 0, 0);
+    let laneClear = true;
+    if (lanePlan) {
+      for (const opp of opps) {
+        if (opp.role === 'gk') continue;
+        if (minDistToCurve(lanePlan, opp.x, opp.z, 12) < 1.35) {
+          laneClear = false;
+          break;
+        }
+      }
+    }
+    const open = laneClear && gkSep >= 1.5;
+    const score = (open ? 1.0 : 0.0) + Math.max(0, (angleDeg - 22) * 0.06) + Math.min(2.0, gkSep * 0.45);
+    return { open, score };
+  }
+
   _aiPlanBallCarrier(bot, ctx) {
     const attackDir = ctx ? ctx.attackDir : this.getTeamAttackDir(bot.team);
     const pitchLen = this.pitch.halfL * 2;
     const goalX = attackDir * this.pitch.halfL;
+    const forwardDistToGoal = (goalX - bot.x) * attackDir;
     const distToGoal = Math.hypot(goalX - bot.x, -bot.z);
+    const maxShotDist = Math.min(PHYSICS.MAX_SHOT_RANGE * 0.78, pitchLen * 0.36);
     const goalAngleDeg = computeGoalAngleDeg(bot.x, bot.z, goalX, this.pitch.goalHalfW);
     const opps = this.players.filter((p) => p.team !== bot.team);
     const oppGk = opps.find((p) => p.role === 'gk');
@@ -2665,13 +2700,34 @@ export class MatchSimulation {
       if (kickPass) return kickPass;
     }
 
-    // 1. Smart Shot Filtering: reject shots that are too far (>55% pitch length),
-    //    too narrow (<22° visible goal angle), or blocked by an opponent in the shot corridor!
-    const canAttemptShot =
-      distToGoal <= Math.min(PHYSICS.MAX_SHOT_RANGE * 0.92, pitchLen * 0.55) &&
-      goalAngleDeg >= 22.0;
+    const distToGk = oppGk ? dist2D(bot.x, bot.z, oppGk.x, oppGk.z) : 99;
+    const gkPointBlank = Boolean(
+      oppGk &&
+      distToGk < 3.45 &&
+      (oppGk.x - bot.x) * attackDir > -0.35 &&
+      Math.abs(oppGk.z - bot.z) < 2.25
+    );
+    const frontDefenders = opps.filter(
+      (o) =>
+        o.role !== 'gk' &&
+        (o.x - bot.x) * attackDir > -0.2 &&
+        dist2D(bot.x, bot.z, o.x, o.z) < 3.6
+    ).length;
 
-    if (canAttemptShot) {
+    const pressureDist = opps.reduce(
+      (min, o) => (o.role === 'gk' ? min : Math.min(min, dist2D(bot.x, bot.z, o.x, o.z))),
+      99
+    );
+
+    const findBestShot = () => {
+      // Strict realistic shooting range: attacking third only, clear sightline, no midfield spam!
+      const canAttemptShot =
+        forwardDistToGoal > 0 &&
+        forwardDistToGoal <= maxShotDist &&
+        distToGoal <= maxShotDist * 1.06 &&
+        goalAngleDeg >= 22.0;
+      if (!canAttemptShot) return { plan: null, score: -999 };
+
       const oppScale = bot.team === 'red' ? clamp(this.aiDifficulty, 0.85, 1.3) : 1.0;
       const cornerSpread = oppScale >= 1.15 ? 0.78 : 0.72;
       const targetZs = [
@@ -2679,7 +2735,6 @@ export class MatchSimulation {
         this.pitch.goalHalfW * cornerSpread,
         oppGk && oppGk.z > 0 ? -this.pitch.goalHalfW * 0.56 : this.pitch.goalHalfW * 0.56,
       ];
-      // Realistic (hitX, hitY) contact points: straight, subtle curl, driven low, or lofted chip
       const strikes = [
         [0, 0],
         [0.62, 0.1],
@@ -2703,6 +2758,10 @@ export class MatchSimulation {
           );
           if (!plan) continue;
           const isChip = hy <= -0.5;
+          // Reject low/driven shots fired straight into a point-blank GK
+          if (!isChip && oppGk && distToGk < 3.8 && minDistToCurve(plan, oppGk.x, oppGk.z, 14) < 1.4) {
+            continue;
+          }
           let blocked = false;
           let minOppClear = 99;
           for (const opp of opps) {
@@ -2710,12 +2769,10 @@ export class MatchSimulation {
             const dCurve = minDistToCurve(plan, opp.x, opp.z, 14);
             const dBot = dist2D(bot.x, bot.z, opp.x, opp.z);
             if (!isChip && dCurve < 1.65) {
-              // Defender stands directly between shooter and target corner!
               blocked = true;
               break;
             }
             if (isChip && dBot < 2.4 && dCurve < 1.4) {
-              // Immediate blocker right in front can smother a chip launch
               blocked = true;
               break;
             }
@@ -2737,153 +2794,178 @@ export class MatchSimulation {
           }
         }
       }
-      if (bestShot && bestScore > 2.4) {
-        return bestShot;
-      }
-    }
+      return { plan: bestShot, score: bestScore };
+    };
 
-    // 2. Predictive Passing to Planned Endpoints + Strict Blocked-Lane Avoidance!
-    let bestPass = null;
-    let bestPassScore = -999;
-    const pressureDist = opps.reduce(
-      (min, o) => (o.role === 'gk' ? min : Math.min(min, dist2D(bot.x, bot.z, o.x, o.z))),
-      99
-    );
+    const findBestPass = () => {
+      let bestPass = null;
+      let bestPassScore = -999;
 
-    for (const mate of mates) {
-      const isFtsReady = mate.plan?.action === 'first_time_shot';
-      const receiverAngleBase = (tx, tz) =>
-        goalAngleDeg < 22 ? Math.max(0, (computeGoalAngleDeg(tx, tz, goalX, this.pitch.goalHalfW) - 18) * 0.14) : 0;
-      const roleBase =
-        (isFtsReady ? 3.2 : 0) +
-        (mate.aiRole === 'runner' || mate.aiRole === 'hybrid_4v4'
-          ? 1.4
-          : mate.aiRole === 'support' || mate.aiRole === 'hybrid_3v3'
-            ? 1.0
-            : -0.5);
+      for (const mate of mates) {
+        const isFtsReady = mate.plan?.action === 'first_time_shot';
+        const receiverAngleBase = (tx, tz) =>
+          goalAngleDeg < 22 ? Math.max(0, (computeGoalAngleDeg(tx, tz, goalX, this.pitch.goalHalfW) - 18) * 0.14) : 0;
+        const roleBase =
+          (isFtsReady ? 3.6 : 0) +
+          (mate.aiRole === 'runner' || mate.aiRole === 'hybrid_4v4'
+            ? 1.4
+            : mate.aiRole === 'support' || mate.aiRole === 'hybrid_3v3'
+              ? 1.0
+              : -0.5);
 
-      // Build physics-calibrated rendezvous candidate fractions:
-      // - FTS ready inside box: pass directly to stationary foot
-      // - Short/medium runs (<= 5.0): aim directly at planned endpoint (92%–100%)
-      // - Long runs (> 5.0): sample from 100% down toward 68% (56% fallback ONLY if far segment blocked)
-      let candidates = [];
-      if (isFtsReady) {
-        candidates.push({ f: 0, runDist: 0, vPlayer: 1, x: mate.x, z: mate.z, fallback: false });
-      } else if (mate.plan?.p2) {
-        const runDist = dist2D(mate.x, mate.z, mate.plan.p2.x, mate.plan.p2.z);
-        const baseSpd = mate.plan.action === 'dribble' ? PHYSICS.PLAYER_DRIBBLE_SPEED : PHYSICS.PLAYER_RUN_SPEED;
-        const idealSpd = runDist / Math.max(0.85, TIMINGS.EXEC_DURATION * 0.68);
-        const vPlayer = clamp(Math.max(baseSpd * 0.72, idealSpd), baseSpd * 0.55, baseSpd * 1.48);
-        const fracs = runDist <= 5.0 ? [1.0, 0.92] : [1.0, 0.92, 0.84, 0.76, 0.68, 0.56];
-        for (const f of fracs) {
-          candidates.push({
-            f,
-            runDist,
-            vPlayer,
-            x: lerp(mate.x, mate.plan.p2.x, f),
-            z: lerp(mate.z, mate.plan.p2.z, f),
-            fallback: f < 0.65,
-          });
-        }
-      } else {
-        candidates.push({ f: 1.0, runDist: 1.5, vPlayer: PHYSICS.PLAYER_RUN_SPEED * 0.8, x: mate.x + attackDir * 1.5, z: mate.z, fallback: false });
-      }
-
-      let foundUnblockedPrimary = false;
-      for (const cand of candidates) {
-        // Only fall back behind 65% if every far segment was blocked by an opponent
-        if (cand.fallback && foundUnblockedPrimary) continue;
-
-        const target = {
-          x: clamp(cand.x, -this.pitch.halfL + 1.8, this.pitch.halfL - 1.8),
-          z: clamp(cand.z, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5),
-        };
-        const passDist = dist2D(bot.x, bot.z, target.x, target.z);
-        if (passDist < 2.2 || passDist > PHYSICS.MAX_PASS_RANGE * 0.94) continue;
-
-        // Calibrate ball launch speed so ball decelerates cleanly into the receiver's stride at rendezvous
-        const tPlayer = isFtsReady ? passDist / PHYSICS.PASS_MAX_SPEED : (cand.f * cand.runDist) / Math.max(2.0, cand.vPlayer);
-        const calibratedSpeed = isFtsReady
-          ? null
-          : clamp((passDist / Math.max(0.28, tPlayer)) / 0.88, 5.0, PHYSICS.PASS_MAX_SPEED);
-        const effectiveAvgSpeed = calibratedSpeed ? calibratedSpeed * 0.88 : PHYSICS.PASS_MAX_SPEED * 0.8;
-        const tBall = passDist / Math.max(4.4, effectiveAvgSpeed);
-        const timeErr = isFtsReady ? 0 : Math.abs(tBall - tPlayer);
-
-        const roleBonus = roleBase + receiverAngleBase(target.x, target.z);
-
-        for (const [hx, hy] of [[0, 0], [0.58, 0], [-0.58, 0], [0, -0.74]]) {
-          const plan = buildPlanFromAim(
-            { x: bot.x, z: bot.z },
-            target,
-            'pass',
-            this.pitch,
-            hx,
-            hy,
-            calibratedSpeed
-          );
-          if (!plan) continue;
-          const isChip = hy <= -0.5;
-          let blocked = false;
-          let minOppClear = 99;
-          for (const opp of opps) {
-            if (opp.role === 'gk') continue;
-            const dCurve = minDistToCurve(plan, opp.x, opp.z, 14);
-            if (!isChip && dCurve < 1.82) {
-              // Hard-reject passes routed through an opponent standing in the lane!
-              blocked = true;
-              break;
-            }
-            if (
-              isChip &&
-              (dist2D(bot.x, bot.z, opp.x, opp.z) < 1.65 || dist2D(target.x, target.z, opp.x, opp.z) < 1.55)
-            ) {
-              blocked = true;
-              break;
-            }
-            minOppClear = Math.min(minOppClear, isChip ? 4.2 : dCurve);
+        let candidates = [];
+        if (isFtsReady) {
+          candidates.push({ f: 0, runDist: 0, vPlayer: 1, x: mate.x, z: mate.z, fallback: false });
+        } else if (mate.plan?.p2) {
+          const runDist = dist2D(mate.x, mate.z, mate.plan.p2.x, mate.plan.p2.z);
+          const baseSpd = mate.plan.action === 'dribble' ? PHYSICS.PLAYER_DRIBBLE_SPEED : PHYSICS.PLAYER_RUN_SPEED;
+          const idealSpd = runDist / Math.max(0.85, TIMINGS.EXEC_DURATION * 0.68);
+          const vPlayer = clamp(Math.max(baseSpd * 0.72, idealSpd), baseSpd * 0.55, baseSpd * 1.48);
+          const fracs = runDist <= 5.0 ? [1.0, 0.92] : [1.0, 0.92, 0.84, 0.76, 0.68, 0.56];
+          for (const f of fracs) {
+            candidates.push({
+              f,
+              runDist,
+              vPlayer,
+              x: lerp(mate.x, mate.plan.p2.x, f),
+              z: lerp(mate.z, mate.plan.p2.z, f),
+              fallback: f < 0.65,
+            });
           }
-          if (blocked) continue;
-          if (!cand.fallback) foundUnblockedPrimary = true;
+        } else {
+          candidates.push({ f: 1.0, runDist: 1.5, vPlayer: PHYSICS.PLAYER_RUN_SPEED * 0.8, x: mate.x + attackDir * 1.5, z: mate.z, fallback: false });
+        }
 
+        let foundUnblockedPrimary = false;
+        for (const cand of candidates) {
+          if (cand.fallback && foundUnblockedPrimary) continue;
+
+          const target = {
+            x: clamp(cand.x, -this.pitch.halfL + 1.8, this.pitch.halfL - 1.8),
+            z: clamp(cand.z, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5),
+          };
+          const passDist = dist2D(bot.x, bot.z, target.x, target.z);
+          if (passDist < 2.2 || passDist > PHYSICS.MAX_PASS_RANGE * 0.94) continue;
+
+          const tPlayer = isFtsReady ? passDist / PHYSICS.PASS_MAX_SPEED : (cand.f * cand.runDist) / Math.max(2.0, cand.vPlayer);
+          const calibratedSpeed = isFtsReady
+            ? null
+            : clamp((passDist / Math.max(0.28, tPlayer)) / 0.88, 5.0, PHYSICS.PASS_MAX_SPEED);
+          const effectiveAvgSpeed = calibratedSpeed ? calibratedSpeed * 0.88 : PHYSICS.PASS_MAX_SPEED * 0.8;
+          const tBall = passDist / Math.max(4.4, effectiveAvgSpeed);
+          const timeErr = isFtsReady ? 0 : Math.abs(tBall - tPlayer);
+
+          const mateOpen = this._evaluateMateShotOpenness(target.x, target.z, goalX, oppGk, opps);
           const progress = (target.x - bot.x) * attackDir;
-          const narrowUrgency = goalAngleDeg < 22 ? 2.8 : 0;
-          const leadBonus = isFtsReady ? 0 : (cand.f - 0.5) * 3.8;
-          const fallbackPenalty = cand.fallback ? 3.0 : 0;
-          const score =
-            minOppClear * 2.0 +
-            progress * 0.5 +
-            roleBonus +
-            narrowUrgency +
-            leadBonus -
-            timeErr * 1.45 -
-            fallbackPenalty +
-            (pressureDist < 4.0 ? 2.8 : -0.4);
-          if (score > bestPassScore) {
-            bestPassScore = score;
-            bestPass = plan;
+          const isCutbackOrSquare = forwardDistToGoal <= pitchLen * 0.42 && progress <= 1.2 && Math.abs(target.z - bot.z) >= 1.6;
+          const cutbackBonus =
+            ((gkPointBlank || mateOpen.open) && isCutbackOrSquare ? 6.0 : 0) +
+            (isCutbackOrSquare ? 2.4 : 0) +
+            (mateOpen.open ? mateOpen.score * 1.4 : 0);
+
+          const roleBonus = roleBase + receiverAngleBase(target.x, target.z);
+
+          for (const [hx, hy] of [[0, 0], [0.58, 0], [-0.58, 0], [0, -0.74]]) {
+            const plan = buildPlanFromAim(
+              { x: bot.x, z: bot.z },
+              target,
+              'pass',
+              this.pitch,
+              hx,
+              hy,
+              calibratedSpeed
+            );
+            if (!plan) continue;
+            const isChip = hy <= -0.5;
+            let blocked = false;
+            let minOppClear = 99;
+            for (const opp of opps) {
+              if (opp.role === 'gk') continue;
+              const dCurve = minDistToCurve(plan, opp.x, opp.z, 14);
+              if (!isChip && dCurve < 1.82) {
+                blocked = true;
+                break;
+              }
+              if (
+                isChip &&
+                (dist2D(bot.x, bot.z, opp.x, opp.z) < 1.65 || dist2D(target.x, target.z, opp.x, opp.z) < 1.55)
+              ) {
+                blocked = true;
+                break;
+              }
+              minOppClear = Math.min(minOppClear, isChip ? 4.2 : dCurve);
+            }
+            if (blocked) continue;
+            if (!cand.fallback) foundUnblockedPrimary = true;
+
+            const narrowUrgency = goalAngleDeg < 22 ? 2.8 : 0;
+            const leadBonus = isFtsReady ? 0 : (cand.f - 0.5) * 3.8;
+            const fallbackPenalty = cand.fallback ? 3.0 : 0;
+            const score =
+              minOppClear * 2.0 +
+              progress * 0.5 +
+              roleBonus +
+              cutbackBonus +
+              narrowUrgency +
+              leadBonus -
+              timeErr * 1.45 -
+              fallbackPenalty +
+              (pressureDist < 4.0 ? 2.8 : -0.4);
+            if (score > bestPassScore) {
+              bestPassScore = score;
+              bestPass = plan;
+            }
           }
         }
       }
-    }
-    if (bestPass && (pressureDist < 4.8 || goalAngleDeg < 22 || bestPassScore > 4.6)) {
-      return bestPass;
+      return { plan: bestPass, score: bestPassScore };
+    };
+
+    const prioritizePass = gkPointBlank || (bot.aiShotCooldown || 0) > 0 || frontDefenders >= 1;
+    const bestPassRes = findBestPass();
+    const bestShotRes = findBestShot();
+
+    // When point-blank against GK, blocked by front defenders, or on shot cooldown after a save/block,
+    // evaluate cutback / square / recycling passes BEFORE attempting another shot!
+    if (prioritizePass) {
+      if (bestPassRes.plan && bestPassRes.score > 2.2) {
+        return bestPassRes.plan;
+      }
+      if (!gkPointBlank && bestShotRes.plan && bestShotRes.score > 3.2 && (bot.aiShotCooldown || 0) <= 0) {
+        return bestShotRes.plan;
+      }
+    } else {
+      if (bestShotRes.plan && bestShotRes.score > 2.4) {
+        return bestShotRes.plan;
+      }
+      if (bestPassRes.plan && (pressureDist < 4.8 || goalAngleDeg < 22 || bestPassRes.score > 4.6)) {
+        return bestPassRes.plan;
+      }
     }
 
-    // 3. Otherwise dribble into open space to create a clear passing/shooting angle!
+    // 3. Otherwise dribble into open space (laterally away from GK when point-blank!)
     const nearestOpp = opps
       .filter((o) => o.role === 'outfield')
       .sort((a, b) => dist2D(bot.x, bot.z, a.x, a.z) - dist2D(bot.x, bot.z, b.x, b.z))[0];
     let targetZ = bot.z * 0.65;
-    if (nearestOpp && dist2D(bot.x, bot.z, nearestOpp.x, nearestOpp.z) < 6.0) {
+    if (gkPointBlank && oppGk) {
+      const awayDir = bot.z >= oppGk.z ? 1 : -1;
+      targetZ = clamp(bot.z + awayDir * 3.8, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5);
+    } else if (nearestOpp && dist2D(bot.x, bot.z, nearestOpp.x, nearestOpp.z) < 6.0) {
       const avoidDir = bot.z >= nearestOpp.z ? 1 : -1;
       targetZ = clamp(bot.z + avoidDir * 2.6, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5);
     }
-    const dribbleCandidates = [
-      { x: bot.x + attackDir * PHYSICS.MAX_DRIBBLE_DIST * 0.85, z: targetZ },
-      { x: bot.x + attackDir * 3.5, z: -Math.sign(bot.z || 1) * 3.0 },
-      { x: bot.x - attackDir * 2.5, z: bot.z + (bot.z >= 0 ? -2.2 : 2.2) },
-    ];
+    const dribbleCandidates = gkPointBlank
+      ? [
+          { x: bot.x - attackDir * 1.4, z: targetZ },
+          { x: bot.x + attackDir * 1.2, z: targetZ },
+          { x: bot.x - attackDir * 2.4, z: bot.z + (bot.z >= 0 ? -3.0 : 3.0) },
+        ]
+      : [
+          { x: bot.x + attackDir * PHYSICS.MAX_DRIBBLE_DIST * 0.85, z: targetZ },
+          { x: bot.x + attackDir * 3.5, z: -Math.sign(bot.z || 1) * 3.0 },
+          { x: bot.x - attackDir * 2.5, z: bot.z + (bot.z >= 0 ? -2.2 : 2.2) },
+        ];
     for (const raw of dribbleCandidates) {
       const t = {
         x: clamp(raw.x, -this.pitch.halfL + 2.0, this.pitch.halfL - 2.0),
