@@ -1,5 +1,5 @@
 // Bright 3D overhead renderer with 3 custom procedural arenas: Sokak, Halisaha, Orman (Three.js)
-import * as THREE from '../vendor/three.module.js?v=20261227_aigkfix';
+import * as THREE from '../vendor/three.module.js?v=20261227_utilityai';
 import {
   ACTION_COLORS,
   DEFAULT_ARENA,
@@ -7,9 +7,9 @@ import {
   TEAM_COLORS,
   getMaxRangeForAction,
   sanitizeArenaId,
-} from './constants.js?v=20261227_aigkfix';
-import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261227_aigkfix';
-import { t } from './i18n.js?v=20261227_aigkfix';
+} from './constants.js?v=20261227_utilityai';
+import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261227_utilityai';
+import { t } from './i18n.js?v=20261227_utilityai';
 import {
   DEFAULT_TEAM_KITS,
   TEAM_KITS,
@@ -17,7 +17,7 @@ import {
   buildToyCharacterMesh,
   pickGkKit,
   sanitizeKitId,
-} from './kits.js?v=20261227_aigkfix';
+} from './kits.js?v=20261227_utilityai';
 
 function createSeededRng(seed) {
   let s = seed % 2147483647;

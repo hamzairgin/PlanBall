@@ -8,7 +8,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261227_aigkfix';
+} from './constants.js?v=20261227_utilityai';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -23,13 +23,14 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261227_aigkfix';
+} from './math.js?v=20261227_utilityai';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261227_aigkfix';
+} from './kits.js?v=20261227_utilityai';
+import { OutfieldUtilityAI } from './ai-utility.js?v=20261227_utilityai';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;
@@ -106,6 +107,7 @@ export class MatchSimulation {
 
     this.players = [];
     this.ball = this._createBall();
+    this.aiBrain = new OutfieldUtilityAI(this.pitch);
 
     this._initPlayers();
     this._setupKickoff(this.kickoffTeam);
@@ -256,6 +258,14 @@ export class MatchSimulation {
           gkDiveDir: 0,
           bumpCooldown: 0,
           aiShotCooldown: 0,
+          aiRole: null,
+          aiLastAction: null,
+          aiActionCommitUntil: 0,
+          aiTargetSpotX: 0,
+          aiTargetSpotZ: 0,
+          aiSpotCommitUntil: 0,
+          aiReceivedPassTurn: -1,
+          aiLastScores: null,
           plan: null,
           firstTimeShot: null,
           ftsOriginX: 0,
@@ -458,9 +468,9 @@ export class MatchSimulation {
       isStrike ? (rawPlan.hitY || 0) : 0
     );
     p.plan = clamped;
-    // Dynamically update teammate bots on the human's team so they react to drawn arrows & human intent!
+    // Dynamically update teammate bots on the human's team using throttled Utility AI cadence!
     if (!this.isClientReplica && !p.isBot && this.aiPlannedThisTurn) {
-      this._computeAllBotPlans(p.team);
+      this._computeAllBotPlans(p.team, false);
     }
     return clamped;
   }
@@ -473,7 +483,7 @@ export class MatchSimulation {
     p.ready = Boolean(ready);
     if (this._allHumanOutfieldReady()) {
       // Refresh bot plans one final time right before launch so human intent & endpoints are respected
-      this._computeAllBotPlans();
+      this._computeAllBotPlans(null, true);
       this.aiPlannedThisTurn = true;
       this._startPushPhase();
     }
@@ -613,13 +623,15 @@ export class MatchSimulation {
     if (this.phase === 'plan') {
       this.phaseTimer = Math.max(0, this.phaseTimer - dt);
       if (!this.isClientReplica) {
-        // AI bots show their planned arrows slightly after PLAN begins
+        // AI bots show their planned arrows slightly after PLAN begins, then refresh on throttled 6-8 Hz Utility AI cadence
         if (!this.aiPlannedThisTurn && this.phaseElapsed >= TIMINGS.AI_PLAN_DELAY) {
-          this._computeAllBotPlans();
+          this._computeAllBotPlans(null, true);
           this.aiPlannedThisTurn = true;
+        } else if (this.aiPlannedThisTurn && this.phaseTimer > 0.05) {
+          this._computeAllBotPlans(null, false);
         }
         if (this.phaseTimer <= 0) {
-          this._computeAllBotPlans();
+          this._computeAllBotPlans(null, true);
           this.aiPlannedThisTurn = true;
           this._startPushPhase();
         }
@@ -1797,6 +1809,10 @@ export class MatchSimulation {
           p.bumpAnim = 1.0;
           this._emit('bump', { x: this.ball.x, z: this.ball.z, intensity: 0.7 });
         } else {
+          const fromTeammatePass = this.ball.lastTouchTeam === p.team && this.ball.lastTouch?.playerId !== p.id;
+          if (fromTeammatePass) {
+            p.aiReceivedPassTurn = this.turnNumber + 1;
+          }
           this.ball.lastShooterId = null;
           this.ball.ownerId = p.id;
           this._recordBallTouch(p);
@@ -2075,130 +2091,13 @@ export class MatchSimulation {
     }
   }
 
-  // ==================== TACTICAL ROLE-BASED BOT AI ====================
-  // Dynamically assigns non-overlapping outfield roles per team every turn:
-  // - 5v5 (4 outfield): chaser (Role 1) + support (Role 2) + runner (Role 3) + anchor (Role 4)
-  // - 4v4 (3 outfield): chaser (Role 1) + hybrid_4v4 (Role 2/3) + anchor (Role 4)
-  // - 3v3 (2 outfield): chaser (Role 1) + hybrid_3v3 (Role 2/4)
-  // - 2v2 (1 outfield): chaser_2v2 (Role 1 / angle-cutting cover)
-  // Humans closest to / contesting the ball automatically hold Role 1 so bots never crowd them.
-  _computeAllBotPlans(onlyTeam = null) {
-    const owner = this.ball.ownerId ? this.getPlayer(this.ball.ownerId) : null;
-    const ballPred = {
-      x: clamp(this.ball.x + (owner ? 0 : this.ball.vx * 0.35), -this.pitch.halfL + 1.2, this.pitch.halfL - 1.2),
-      z: clamp(this.ball.z + (owner ? 0 : this.ball.vz * 0.35), -this.pitch.halfW + 1.2, this.pitch.halfW - 1.2),
-    };
-
-    const teamsToRun = onlyTeam ? [onlyTeam] : ['blue', 'red'];
-    for (const team of teamsToRun) {
-      const teamOutfield = this.players.filter((p) => p.team === team && p.role === 'outfield');
-      const oppOutfield = this.players.filter((p) => p.team !== team && p.role === 'outfield');
-      if (teamOutfield.length === 0) continue;
-
-      const attackDir = this.getTeamAttackDir(team);
-      const pitchLen = this.pitch.halfL * 2;
-      const ownGoalX = -attackDir * this.pitch.halfL;
-      const oppGoalX = attackDir * this.pitch.halfL;
-
-      const roles = this._assignTeamRoles(team, teamOutfield, ballPred, owner, attackDir);
-      const chaser = teamOutfield.find((p) => roles.get(p.id) === 'chaser' || roles.get(p.id) === 'chaser_2v2') || teamOutfield[0];
-      const ownTeamHasBall = Boolean(owner && owner.team === team);
-      const oppTeamHasBall = Boolean(owner && owner.team !== team);
-
-      const ctx = {
-        team,
-        attackDir,
-        pitchLen,
-        ownGoalX,
-        oppGoalX,
-        owner,
-        ownTeamHasBall,
-        oppTeamHasBall,
-        ballPred,
-        teamOutfield,
-        oppOutfield,
-        roles,
-        chaser,
-      };
-
-      // Save assigned role for inspection/debugging
-      for (const p of teamOutfield) {
-        p.aiRole = roles.get(p.id) || 'support';
-      }
-
-      // Track planned destinations so teammates spread out and Role 1 can pass into live runs
-      const chosenTargets = [];
-      const orderRank = {
-        anchor: 0,
-        support: 1,
-        hybrid_3v3: 1,
-        runner: 2,
-        hybrid_4v4: 2,
-        chaser: 3,
-        chaser_2v2: 3,
-      };
-      const sorted = teamOutfield.slice().sort(
-        (a, b) => (orderRank[a.aiRole] ?? 2) - (orderRank[b.aiRole] ?? 2)
-      );
-
-      for (const p of sorted) {
-        if (!p.isBot) {
-          if (p.plan?.p2) chosenTargets.push({ x: p.plan.p2.x, z: p.plan.p2.z, role: p.aiRole, id: p.id });
-          continue;
-        }
-
-        let plan = null;
-        const oppGkForFts = this.players.find((pl) => pl.team !== team && pl.role === 'gk');
-        const ownerDistToGk = ctx.owner && oppGkForFts ? dist2D(ctx.owner.x, ctx.owner.z, oppGkForFts.x, oppGkForFts.z) : 99;
-        const ownerOnFlank = ctx.owner ? Math.abs(ctx.owner.z) >= this.pitch.goalHalfW * 0.85 : false;
-        const ftsProb = (ownerDistToGk < 4.5 || ownerOnFlank) ? 0.92 : 0.72;
-        if (this.ball.ownerId === p.id) {
-          plan = this._aiPlanBallCarrier(p, ctx);
-        } else if (
-          ctx.ownTeamHasBall &&
-          ctx.owner &&
-          isInOpponentPenaltyBox(p, this.pitch, this.sidesSwapped) &&
-          dist2D(p.x, p.z, ctx.owner.x, ctx.owner.z) <= PHYSICS.MAX_PASS_RANGE * 0.92 &&
-          Math.random() < ftsProb
-        ) {
-          // Bot inside opponent's penalty box can arm a first-time volley ("Gelişine Şut")!
-          plan = this._aiPlanFirstTimeShot(p, ctx);
-        } else {
-          switch (p.aiRole) {
-            case 'anchor':
-              plan = this._aiPlanAnchor(p, ctx, chosenTargets);
-              break;
-            case 'support':
-              plan = this._aiPlanSupport(p, ctx, chosenTargets);
-              break;
-            case 'runner':
-              plan = this._aiPlanRunner(p, ctx, chosenTargets);
-              break;
-            case 'hybrid_4v4':
-              plan = this._aiPlanHybrid4v4(p, ctx, chosenTargets);
-              break;
-            case 'hybrid_3v3':
-              plan = this._aiPlanHybrid3v3(p, ctx, chosenTargets);
-              break;
-            case 'chaser_2v2':
-              plan = this._aiPlanChaserOffBall(p, ctx, true);
-              break;
-            case 'chaser':
-            default:
-              plan = this._aiPlanChaserOffBall(p, ctx, false);
-              break;
-          }
-        }
-
-        if (!plan) {
-          plan = this._buildBotMovePlan(p, { x: p.x + attackDir * 2.2, z: p.z }, attackDir, 0);
-        }
-        p.plan = plan;
-        p.ready = true;
-        if (plan?.p2) {
-          chosenTargets.push({ x: plan.p2.x, z: plan.p2.z, role: p.aiRole, id: p.id });
-        }
-      }
+  // ==================== UTILITY AI + DYNAMIC TEAM ROLES (OUTFIELD) ====================
+  // Delegates all outfield bot planning (Support Spots, Press/Cover roles, 4-action Utility AI brain)
+  // to OutfieldUtilityAI (zero per-frame GC allocations, throttled cadence, anti-jitter hysteresis).
+  // Goalkeeper AI & distribution remain untouched below.
+  _computeAllBotPlans(onlyTeam = null, force = true) {
+    if (this.aiBrain) {
+      this.aiBrain.computeTeamPlans(this, onlyTeam, force);
     }
 
     // AI GK distribution plan when holding the ball (catch, restart, or teammate back-pass)
@@ -2229,752 +2128,8 @@ export class MatchSimulation {
     }
   }
 
-  _isHumanTargetingBall(player, ballPred) {
-    if (!player || player.isBot || !player.plan || player.plan.action !== 'move') return false;
-    const endDist = dist2D(player.plan.p2.x, player.plan.p2.z, ballPred.x, ballPred.z);
-    if (endDist <= 2.8) return true;
-    const pathDist = minDistToSegment(
-      player.plan.p0.x,
-      player.plan.p0.z,
-      player.plan.p2.x,
-      player.plan.p2.z,
-      ballPred.x,
-      ballPred.z
-    );
-    return pathDist <= 1.9;
-  }
-
-  _assignTeamRoles(team, teamOutfield, ballPred, owner, attackDir) {
-    const roles = new Map();
-    const n = teamOutfield.length;
-
-    if (n === 1) {
-      roles.set(teamOutfield[0].id, 'chaser_2v2');
-      return roles;
-    }
-
-    // 1. Role 1 — Single Ball Chaser with strict Human Intent Check!
-    let chaser = null;
-    if (owner && owner.team === team && owner.role === 'outfield') {
-      chaser = owner;
-    } else if (!owner) {
-      // Loose ball: a human player occupies Role 1 ONLY if they are closest AND aimed toward the ball.
-      // If the human aimed elsewhere, primed Gelişine Şut, or left no plan, the closest bot chases!
-      const closestHuman = teamOutfield
-        .filter((p) => !p.isBot)
-        .sort((a, b) => dist2D(a.x, a.z, ballPred.x, ballPred.z) - dist2D(b.x, b.z, ballPred.x, ballPred.z))[0];
-      const closestAny = teamOutfield
-        .slice()
-        .sort((a, b) => dist2D(a.x, a.z, ballPred.x, ballPred.z) - dist2D(b.x, b.z, ballPred.x, ballPred.z))[0];
-
-      if (closestHuman && closestAny && closestHuman.id === closestAny.id && this._isHumanTargetingBall(closestHuman, ballPred)) {
-        chaser = closestHuman;
-      } else {
-        const bots = teamOutfield.filter((p) => p.isBot);
-        chaser = (bots.length > 0 ? bots : teamOutfield)
-          .slice()
-          .sort((a, b) => dist2D(a.x, a.z, ballPred.x, ballPred.z) - dist2D(b.x, b.z, ballPred.x, ballPred.z))[0];
-      }
-    } else {
-      // Opponent owns the ball: closest teammate presses; if human aimed away, closest bot presses
-      const eligible = teamOutfield.filter((p) => p.isBot || this._isHumanTargetingBall(p, ballPred));
-      const pool = eligible.length > 0 ? eligible : teamOutfield;
-      chaser = pool
-        .slice()
-        .sort((a, b) => dist2D(a.x, a.z, ballPred.x, ballPred.z) - dist2D(b.x, b.z, ballPred.x, ballPred.z))[0];
-    }
-    roles.set(chaser.id, 'chaser');
-
-    const remaining = teamOutfield.filter((p) => p.id !== chaser.id);
-
-    if (n === 2) {
-      // 3v3: Role 1 (chaser) + Role 2/4 Hybrid
-      roles.set(remaining[0].id, 'hybrid_3v3');
-      return roles;
-    }
-
-    // Deepest remaining outfielder (smallest attackDir * x) takes Role 4 (Defensive Anchor)
-    const sortedByDepth = remaining.slice().sort((a, b) => (a.x - b.x) * attackDir);
-    const anchor = sortedByDepth[0];
-    roles.set(anchor.id, 'anchor');
-
-    const mids = remaining.filter((p) => p.id !== anchor.id);
-    if (n === 3) {
-      // 4v4: Role 1 (chaser) + Role 2/3 Hybrid + Role 4 (anchor)
-      roles.set(mids[0].id, 'hybrid_4v4');
-      return roles;
-    }
-
-    // 5v5 (4+ outfielders): closest remaining to chaser -> Role 2 (support), rest -> Role 3 (runner)
-    mids.sort((a, b) => dist2D(a.x, a.z, chaser.x, chaser.z) - dist2D(b.x, b.z, chaser.x, chaser.z));
-    roles.set(mids[0].id, 'support');
-    for (let i = 1; i < mids.length; i++) {
-      roles.set(mids[i].id, 'runner');
-    }
-    return roles;
-  }
-
-  /**
-   * Builds a guaranteed valid non-null movement plan for an AI bot using the correct
-   * buildPlanFromAim(p0, p2, 'move', pitch, 0, 0) signature and clamping to MAX_MOVE_DIST.
-   */
-  _buildBotMovePlan(bot, target, fallbackDirX = 1, fallbackDirZ = 0) {
-    const p0 = { x: bot.x, z: bot.z };
-    const maxD = PHYSICS.MAX_MOVE_DIST * 0.92;
-    const minD = PHYSICS.MIN_PLAN_DIST * 1.4;
-    const padX = this.pitch.halfL - PHYSICS.PLAYER_RADIUS - 0.55;
-    const padZ = this.pitch.halfW - PHYSICS.PLAYER_RADIUS - 0.55;
-
-    let dx = (target ? target.x : bot.x) - bot.x;
-    let dz = (target ? target.z : bot.z) - bot.z;
-    let d = Math.hypot(dx, dz);
-
-    if (d > maxD) {
-      const s = maxD / d;
-      dx *= s;
-      dz *= s;
-      d = maxD;
-    }
-
-    let dest = {
-      x: clamp(bot.x + dx, -padX, padX),
-      z: clamp(bot.z + dz, -padZ, padZ),
-    };
-
-    let plan = buildPlanFromAim(p0, dest, 'move', this.pitch, 0, 0);
-    if (plan) return plan;
-
-    // Fallback: small deliberate tactical step away from walls so bots never freeze
-    const fLen = Math.hypot(fallbackDirX, fallbackDirZ) || 1;
-    const fx = fallbackDirX / fLen;
-    const fz = fallbackDirZ / fLen;
-    const candidates = [
-      { x: fx, z: fz },
-      { x: -bot.x, z: -bot.z },
-      { x: -fz, z: fx },
-      { x: fz, z: -fx },
-    ];
-    for (const dir of candidates) {
-      const dl = Math.hypot(dir.x, dir.z) || 1;
-      const stepDist = Math.max(minD, 1.45);
-      const fd = {
-        x: clamp(bot.x + (dir.x / dl) * stepDist, -padX, padX),
-        z: clamp(bot.z + (dir.z / dl) * stepDist, -padZ, padZ),
-      };
-      plan = buildPlanFromAim(p0, fd, 'move', this.pitch, 0, 0);
-      if (plan) return plan;
-    }
-    return null;
-  }
-
-  _aiPlanAnchor(bot, ctx) {
-    const { attackDir, pitchLen, ownGoalX, ballPred, oppOutfield, chaser, oppTeamHasBall } = ctx;
-    const minDistFromGoal = pitchLen * 0.2;
-    const maxDistFromGoal = pitchLen * 0.3;
-
-    // Check if an opponent has broken into the defensive third and isn't already closer to chaser
-    const threatDistThresh = pitchLen * 0.34;
-    const threats = oppOutfield
-      .filter((o) => Math.abs(o.x - ownGoalX) < threatDistThresh)
-      .sort((a, b) => Math.abs(a.x - ownGoalX) - Math.abs(b.x - ownGoalX));
-
-    if (threats.length > 0 && oppTeamHasBall) {
-      const threat = threats[0];
-      const chaserDist = chaser ? dist2D(chaser.x, chaser.z, threat.x, threat.z) : 99;
-      if (chaserDist > 3.2) {
-        // Step up goal-side to cut off the breakaway opponent
-        const intercept = {
-          x: lerp(threat.x, ownGoalX, 0.28),
-          z: threat.z * 0.72,
-        };
-        return this._buildBotMovePlan(bot, intercept, ownGoalX - bot.x, -bot.z);
-      }
-    }
-
-    // Standard defensive anchor positioned along ball ↔ own goal center line (20%–30% from goal)
-    const ballDistFromGoal = Math.abs(ballPred.x - ownGoalX);
-    const anchorDepth = clamp(ballDistFromGoal * 0.45, minDistFromGoal, maxDistFromGoal);
-    const frac = ballDistFromGoal > 0.5 ? clamp(anchorDepth / ballDistFromGoal, 0.18, 0.55) : 0.35;
-    const dest = {
-      x: ownGoalX + attackDir * anchorDepth,
-      z: clamp(ballPred.z * Math.min(0.68, frac + 0.12), -this.pitch.halfW * 0.55, this.pitch.halfW * 0.55),
-    };
-    return this._buildBotMovePlan(bot, dest, dest.x - bot.x, dest.z - bot.z);
-  }
-
-  _getHumanHalfSign(teamOutfield) {
-    const humans = (teamOutfield || []).filter((p) => !p.isBot && p.role === 'outfield');
-    if (humans.length === 0) return 0;
-    const h = humans[0];
-    const refZ =
-      h.plan && h.plan.p2 && (h.plan.action === 'move' || h.plan.action === 'dribble')
-        ? h.plan.p2.z
-        : h.z;
-    if (Math.abs(refZ) < 0.35) {
-      return h.z < 0 ? -1 : h.z > 0 ? 1 : 0;
-    }
-    return refZ < 0 ? -1 : 1;
-  }
-
-  _aiPlanSupport(bot, ctx, chosenTargets) {
-    const { attackDir, pitchLen, ballPred, chaser, oppOutfield, oppTeamHasBall, teamOutfield } = ctx;
-    const origin = chaser || { x: ballPred.x, z: ballPred.z };
-    const humanHalf = this._getHumanHalfSign(teamOutfield);
-    // Stop teammates from blindly retreating when the ball carrier checks backward to open space!
-    const carrierCheckingBack = Boolean(
-      chaser &&
-      !chaser.isBot &&
-      chaser.plan?.p2 &&
-      (chaser.plan.p2.x - chaser.x) * attackDir < -0.6
-    );
-    const anchorX = carrierCheckingBack
-      ? Math.max(origin.x * attackDir, ballPred.x * attackDir) * attackDir
-      : origin.x;
-
-    // Pressure-adaptive support distance:
-    // High opponent pressure -> close short escape pass (15%–22% pitch length)
-    // Low opponent pressure  -> wider, stretched passing lane (30%–40% pitch length)
-    let nearestOppDist = 99;
-    for (const opp of oppOutfield) {
-      nearestOppDist = Math.min(nearestOppDist, dist2D(origin.x, origin.z, opp.x, opp.z));
-    }
-    const highPressure = nearestOppDist < pitchLen * 0.19;
-    const laneDist = highPressure ? pitchLen * 0.185 : pitchLen * 0.35;
-    const minAcceptDist = highPressure ? pitchLen * 0.12 : pitchLen * 0.22;
-    const forwardBias = oppTeamHasBall
-      ? -attackDir * pitchLen * 0.05
-      : attackDir * pitchLen * (carrierCheckingBack ? 0.16 : (highPressure ? 0.05 : 0.11));
-    const padX = this.pitch.halfL - 2.0;
-    const padZ = this.pitch.halfW - 1.5;
-
-    const candidates = [
-      { x: anchorX + forwardBias, z: origin.z + laneDist * 0.9 },
-      { x: anchorX + forwardBias, z: origin.z - laneDist * 0.9 },
-      { x: anchorX + attackDir * laneDist * 0.72, z: origin.z + laneDist * 0.68 },
-      { x: anchorX + attackDir * laneDist * 0.72, z: origin.z - laneDist * 0.68 },
-      { x: anchorX + attackDir * laneDist * 0.96, z: origin.z + laneDist * 0.38 },
-      { x: anchorX + attackDir * laneDist * 0.96, z: origin.z - laneDist * 0.38 },
-      { x: anchorX - attackDir * laneDist * 0.35, z: origin.z + laneDist * 0.78 },
-      { x: anchorX - attackDir * laneDist * 0.35, z: origin.z - laneDist * 0.78 },
-    ];
-
-    let bestDest = null;
-    let bestScore = -999;
-
-    for (const raw of candidates) {
-      const cand = {
-        x: clamp(raw.x, -padX, padX),
-        z: clamp(raw.z, -padZ, padZ),
-      };
-      const distFromOrigin = dist2D(origin.x, origin.z, cand.x, cand.z);
-      if (distFromOrigin < minAcceptDist) continue;
-
-      let laneClear = 99;
-      let oppClear = 99;
-      for (const opp of oppOutfield) {
-        laneClear = Math.min(laneClear, minDistToSegment(origin.x, origin.z, cand.x, cand.z, opp.x, opp.z));
-        oppClear = Math.min(oppClear, dist2D(cand.x, cand.z, opp.x, opp.z));
-      }
-
-      let mateSpacing = 99;
-      for (const t of chosenTargets) {
-        if (t.id === bot.id) continue;
-        mateSpacing = Math.min(mateSpacing, dist2D(cand.x, cand.z, t.x, t.z));
-      }
-
-      const travel = dist2D(bot.x, bot.z, cand.x, cand.z);
-      const idealDist = Math.abs(distFromOrigin - laneDist);
-      const humanHalfBonus =
-        humanHalf !== 0
-          ? cand.z * humanHalf < -0.6
-            ? 2.4
-            : cand.z * humanHalf > 0.6
-              ? -3.5
-              : 0
-          : 0;
-      const score =
-        Math.min(laneClear, 5.5) * 2.4 +
-        Math.min(oppClear, 6.0) * 1.3 +
-        Math.min(mateSpacing, 6.0) * 0.9 -
-        idealDist * 0.65 -
-        travel * 0.22 +
-        humanHalfBonus +
-        ((cand.x - origin.x) * attackDir > 0 && !oppTeamHasBall ? 1.1 : 0);
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestDest = cand;
-      }
-    }
-
-    const fallbackHalf = humanHalf !== 0 ? -humanHalf : (bot.z >= 0 ? 1 : -1);
-    const finalDest = bestDest || {
-      x: clamp(origin.x + forwardBias, -padX, padX),
-      z: clamp(fallbackHalf * this.pitch.halfW * 0.52, -padZ, padZ),
-    };
-    return this._buildBotMovePlan(bot, finalDest, attackDir, fallbackHalf * 0.5);
-  }
-
-  _aiPlanRunner(bot, ctx, chosenTargets) {
-    const { attackDir, oppGoalX, oppOutfield, ballPred, oppTeamHasBall, teamOutfield } = ctx;
-    const padX = this.pitch.halfL - 2.3;
-    const padZ = this.pitch.halfW - 1.5;
-    const humanHalf = this._getHumanHalfSign(teamOutfield);
-
-    // Identify opponent's deepest outfield defender
-    let deepestOppX = oppGoalX - attackDir * 4.5;
-    if (oppOutfield.length > 0) {
-      deepestOppX = oppOutfield
-        .slice()
-        .sort((a, b) => (b.x - a.x) * attackDir)[0].x;
-    }
-
-    // Choose opposite half (weak side) from the human player so runner never crowds YOU!
-    const supportTarget = chosenTargets.find((t) => t.role === 'support' || t.role === 'hybrid_3v3');
-    let flankSign;
-    if (humanHalf !== 0) {
-      flankSign = -humanHalf;
-    } else {
-      let oppTopCount = 0;
-      let oppBotCount = 0;
-      for (const o of oppOutfield) {
-        if (o.z < 0) oppTopCount += 1;
-        else oppBotCount += 1;
-      }
-      flankSign = oppTopCount <= oppBotCount ? -1 : 1;
-      if (supportTarget && Math.abs(supportTarget.z) > 1.2) {
-        flankSign = -Math.sign(supportTarget.z);
-      }
-    }
-
-    // When defending deep, hold a smart counter-attacking outlet past midfield on the weak side
-    const defendingDeep = oppTeamHasBall && (ballPred.x * attackDir < -this.pitch.halfL * 0.28);
-    let targetX;
-    if (defendingDeep) {
-      targetX = attackDir * this.pitch.halfL * 0.14;
-    } else {
-      const behindLine = deepestOppX + attackDir * 2.8;
-      const goalApproach = oppGoalX - attackDir * 4.0;
-      targetX = attackDir > 0
-        ? clamp(Math.max(behindLine, ballPred.x + 4.8), -padX, goalApproach)
-        : clamp(Math.min(behindLine, ballPred.x - 4.8), goalApproach, padX);
-    }
-
-    let dest = {
-      x: clamp(targetX, -padX, padX),
-      z: clamp(flankSign * this.pitch.halfW * 0.58, -padZ, padZ),
-    };
-
-    // Keep wide separation from Role 2 support player without flipping back into the human's half
-    if (supportTarget && dist2D(dest.x, dest.z, supportTarget.x, supportTarget.z) < 5.0) {
-      if (humanHalf !== 0) {
-        const shiftX = (dest.x >= supportTarget.x ? 1 : -1) * 4.2;
-        dest.x = clamp(dest.x + shiftX, -padX, padX);
-        dest.z = clamp(flankSign * this.pitch.halfW * 0.62, -padZ, padZ);
-      } else {
-        dest.z = clamp(-Math.sign(supportTarget.z || 1) * this.pitch.halfW * 0.62, -padZ, padZ);
-      }
-    }
-
-    return this._buildBotMovePlan(bot, dest, attackDir, flankSign * 0.4);
-  }
-
-  _aiPlanHybrid4v4(bot, ctx, chosenTargets) {
-    const { attackDir, ballPred, ownTeamHasBall } = ctx;
-    const inAttackingHalf = ballPred.x * attackDir > -1.0;
-    if (ownTeamHasBall && inAttackingHalf) {
-      return this._aiPlanRunner(bot, ctx, chosenTargets);
-    }
-    return this._aiPlanSupport(bot, ctx, chosenTargets);
-  }
-
-  _aiPlanHybrid3v3(bot, ctx, chosenTargets) {
-    const { attackDir, ballPred, ownTeamHasBall, oppTeamHasBall, chaser } = ctx;
-    if (ownTeamHasBall) {
-      return this._aiPlanSupport(bot, ctx, chosenTargets);
-    }
-    if (oppTeamHasBall || (chaser && ballPred.x * attackDir < -this.pitch.halfL * 0.15)) {
-      return this._aiPlanAnchor(bot, ctx);
-    }
-    // Loose midfield ball: give angled support slightly behind the chaser
-    return this._aiPlanSupport(bot, ctx, chosenTargets);
-  }
-
-  _aiPlanChaserOffBall(bot, ctx, is2v2) {
-    const { attackDir, ownGoalX, owner, oppTeamHasBall, ballPred } = ctx;
-
-    // Loose ball: sprint cleanly through the predicted ball position to claim possession
-    if (!owner) {
-      let dest = { x: ballPred.x, z: ballPred.z };
-      const d = dist2D(bot.x, bot.z, dest.x, dest.z);
-      if (d < 1.35) {
-        dest = {
-          x: ballPred.x + attackDir * 1.4,
-          z: ballPred.z,
-        };
-      }
-      return this._buildBotMovePlan(bot, dest, dest.x - bot.x, dest.z - bot.z);
-    }
-
-    // 2v2 solo outfielder tracks back to cut shooting angle when opponent threatens
-    if (is2v2 && oppTeamHasBall) {
-      const oppDistToOwnGoal = Math.abs(owner.x - ownGoalX);
-      const cutFactor = oppDistToOwnGoal < this.pitch.halfL * 0.95 ? 0.34 : 0.22;
-      const dest = {
-        x: lerp(owner.x, ownGoalX, cutFactor),
-        z: owner.z * (1 - cutFactor * 0.65),
-      };
-      return this._buildBotMovePlan(bot, dest, ownGoalX - bot.x, -bot.z);
-    }
-
-    // Press opponent ball carrier slightly goal-side to contest & block direct shots
-    if (oppTeamHasBall) {
-      const dest = {
-        x: owner.x - attackDir * 0.85,
-        z: owner.z * 0.94,
-      };
-      return this._buildBotMovePlan(bot, dest, owner.x - bot.x, owner.z - bot.z);
-    }
-
-    // Fallback (should rarely happen if teammate holds ball and role was reassigned)
-    return this._aiPlanSupport(bot, ctx, []);
-  }
-
-  _aiPlanFirstTimeShot(bot, ctx) {
-    const { attackDir, oppGoalX } = ctx;
-    const oppGk = this.players.find((p) => p.team !== bot.team && p.role === 'gk');
-    const tz = oppGk && oppGk.z > 0 ? -this.pitch.goalHalfW * 0.68 : this.pitch.goalHalfW * 0.68;
-    const hx = oppGk && oppGk.z > 0 ? 0.42 : -0.42;
-    const hy = Math.random() < 0.28 ? -0.35 : 0.45;
-    return buildPlanFromAim(
-      { x: bot.x, z: bot.z },
-      { x: oppGoalX + attackDir * 0.6, z: tz },
-      'first_time_shot',
-      this.pitch,
-      hx,
-      hy
-    );
-  }
-
-  _evaluateMateShotOpenness(tx, tz, goalX, oppGk, opps) {
-    const angleDeg = computeGoalAngleDeg(tx, tz, goalX, this.pitch.goalHalfW);
-    if (angleDeg < 22.0) return { open: false, score: 0 };
-    const farZ = oppGk && oppGk.z > 0 ? -this.pitch.goalHalfW * 0.72 : this.pitch.goalHalfW * 0.72;
-    const gkSep = oppGk ? Math.abs(tz - oppGk.z) : this.pitch.goalHalfW;
-    const lanePlan = buildPlanFromAim({ x: tx, z: tz }, { x: goalX, z: farZ }, 'shoot', this.pitch, 0, 0);
-    let laneClear = true;
-    if (lanePlan) {
-      for (const opp of opps) {
-        if (opp.role === 'gk') continue;
-        if (minDistToCurve(lanePlan, opp.x, opp.z, 12) < 1.35) {
-          laneClear = false;
-          break;
-        }
-      }
-    }
-    const open = laneClear && gkSep >= 1.5;
-    const score = (open ? 1.0 : 0.0) + Math.max(0, (angleDeg - 22) * 0.06) + Math.min(2.0, gkSep * 0.45);
-    return { open, score };
-  }
-
   _aiPlanBallCarrier(bot, ctx) {
-    const attackDir = ctx ? ctx.attackDir : this.getTeamAttackDir(bot.team);
-    const pitchLen = this.pitch.halfL * 2;
-    const goalX = attackDir * this.pitch.halfL;
-    const forwardDistToGoal = (goalX - bot.x) * attackDir;
-    const distToGoal = Math.hypot(goalX - bot.x, -bot.z);
-    const maxShotDist = Math.min(PHYSICS.MAX_SHOT_RANGE * 0.78, pitchLen * 0.36);
-    const goalAngleDeg = computeGoalAngleDeg(bot.x, bot.z, goalX, this.pitch.goalHalfW);
-    const opps = this.players.filter((p) => p.team !== bot.team);
-    const oppGk = opps.find((p) => p.role === 'gk');
-    const mates = this.players.filter((p) => p.team === bot.team && p.role === 'outfield' && p.id !== bot.id);
-
-    // 0. Kickoff (Santra): always open with a controlled back/sideways pass to a teammate!
-    if (this.isKickoffTurn && mates.length > 0) {
-      const sortedMates = mates
-        .slice()
-        .sort((a, b) => dist2D(bot.x, bot.z, a.x, a.z) - dist2D(bot.x, bot.z, b.x, b.z));
-      const targetMate = sortedMates[0];
-      const kickDest = targetMate.plan?.p2 || { x: targetMate.x, z: targetMate.z };
-      const kickPass = buildPlanFromAim({ x: bot.x, z: bot.z }, kickDest, 'pass', this.pitch, 0, 0);
-      if (kickPass) return kickPass;
-    }
-
-    const distToGk = oppGk ? dist2D(bot.x, bot.z, oppGk.x, oppGk.z) : 99;
-    const gkPointBlank = Boolean(
-      oppGk &&
-      distToGk < 3.45 &&
-      (oppGk.x - bot.x) * attackDir > -0.35 &&
-      Math.abs(oppGk.z - bot.z) < 2.25
-    );
-    const frontDefenders = opps.filter(
-      (o) =>
-        o.role !== 'gk' &&
-        (o.x - bot.x) * attackDir > -0.2 &&
-        dist2D(bot.x, bot.z, o.x, o.z) < 3.6
-    ).length;
-
-    const pressureDist = opps.reduce(
-      (min, o) => (o.role === 'gk' ? min : Math.min(min, dist2D(bot.x, bot.z, o.x, o.z))),
-      99
-    );
-
-    const findBestShot = () => {
-      // Strict realistic shooting range: attacking third only, clear sightline, no midfield spam!
-      const canAttemptShot =
-        forwardDistToGoal > 0 &&
-        forwardDistToGoal <= maxShotDist &&
-        distToGoal <= maxShotDist * 1.06 &&
-        goalAngleDeg >= 22.0;
-      if (!canAttemptShot) return { plan: null, score: -999 };
-
-      const oppScale = bot.team === 'red' ? clamp(this.aiDifficulty, 0.85, 1.3) : 1.0;
-      const cornerSpread = oppScale >= 1.15 ? 0.78 : 0.72;
-      const targetZs = [
-        -this.pitch.goalHalfW * cornerSpread,
-        this.pitch.goalHalfW * cornerSpread,
-        oppGk && oppGk.z > 0 ? -this.pitch.goalHalfW * 0.56 : this.pitch.goalHalfW * 0.56,
-      ];
-      const strikes = [
-        [0, 0],
-        [0.62, 0.1],
-        [-0.62, 0.1],
-        [0.32, 0.55],
-        [-0.32, 0.55],
-        [0, -0.68],
-      ];
-      let bestShot = null;
-      let bestScore = -999;
-
-      for (const tz of targetZs) {
-        for (const [hx, hy] of strikes) {
-          const plan = buildPlanFromAim(
-            { x: bot.x, z: bot.z },
-            { x: goalX + attackDir * 0.6, z: tz },
-            'shoot',
-            this.pitch,
-            hx,
-            hy
-          );
-          if (!plan) continue;
-          const isChip = hy <= -0.5;
-          // Reject low/driven shots fired straight into a point-blank GK
-          if (!isChip && oppGk && distToGk < 3.8 && minDistToCurve(plan, oppGk.x, oppGk.z, 14) < 1.4) {
-            continue;
-          }
-          let blocked = false;
-          let minOppClear = 99;
-          for (const opp of opps) {
-            if (opp.role === 'gk') continue;
-            const dCurve = minDistToCurve(plan, opp.x, opp.z, 14);
-            const dBot = dist2D(bot.x, bot.z, opp.x, opp.z);
-            if (!isChip && dCurve < 1.65) {
-              blocked = true;
-              break;
-            }
-            if (isChip && dBot < 2.4 && dCurve < 1.4) {
-              blocked = true;
-              break;
-            }
-            minOppClear = Math.min(minOppClear, isChip ? 4.5 : dCurve);
-          }
-          if (blocked) continue;
-
-          const gkDist = oppGk ? Math.abs(tz - oppGk.z) : 1.5;
-          const score =
-            minOppClear * 2.0 +
-            gkDist * 1.45 +
-            (goalAngleDeg - 22) * 0.08 -
-            distToGoal * 0.14 +
-            (hy > 0.3 ? 0.25 : 0) +
-            Math.random() * (0.35 / oppScale);
-          if (score > bestScore) {
-            bestScore = score;
-            bestShot = plan;
-          }
-        }
-      }
-      return { plan: bestShot, score: bestScore };
-    };
-
-    const findBestPass = () => {
-      let bestPass = null;
-      let bestPassScore = -999;
-
-      for (const mate of mates) {
-        const isFtsReady = mate.plan?.action === 'first_time_shot';
-        const receiverAngleBase = (tx, tz) =>
-          goalAngleDeg < 22 ? Math.max(0, (computeGoalAngleDeg(tx, tz, goalX, this.pitch.goalHalfW) - 18) * 0.14) : 0;
-        const roleBase =
-          (isFtsReady ? 3.6 : 0) +
-          (mate.aiRole === 'runner' || mate.aiRole === 'hybrid_4v4'
-            ? 1.4
-            : mate.aiRole === 'support' || mate.aiRole === 'hybrid_3v3'
-              ? 1.0
-              : -0.5);
-
-        let candidates = [];
-        if (isFtsReady) {
-          candidates.push({ f: 0, runDist: 0, vPlayer: 1, x: mate.x, z: mate.z, fallback: false });
-        } else if (mate.plan?.p2) {
-          const runDist = dist2D(mate.x, mate.z, mate.plan.p2.x, mate.plan.p2.z);
-          const baseSpd = mate.plan.action === 'dribble' ? PHYSICS.PLAYER_DRIBBLE_SPEED : PHYSICS.PLAYER_RUN_SPEED;
-          const idealSpd = runDist / Math.max(0.85, TIMINGS.EXEC_DURATION * 0.68);
-          const vPlayer = clamp(Math.max(baseSpd * 0.72, idealSpd), baseSpd * 0.55, baseSpd * 1.48);
-          const fracs = runDist <= 5.0 ? [1.0, 0.92] : [1.0, 0.92, 0.84, 0.76, 0.68, 0.56];
-          for (const f of fracs) {
-            candidates.push({
-              f,
-              runDist,
-              vPlayer,
-              x: lerp(mate.x, mate.plan.p2.x, f),
-              z: lerp(mate.z, mate.plan.p2.z, f),
-              fallback: f < 0.65,
-            });
-          }
-        } else {
-          candidates.push({ f: 1.0, runDist: 1.5, vPlayer: PHYSICS.PLAYER_RUN_SPEED * 0.8, x: mate.x + attackDir * 1.5, z: mate.z, fallback: false });
-        }
-
-        let foundUnblockedPrimary = false;
-        for (const cand of candidates) {
-          if (cand.fallback && foundUnblockedPrimary) continue;
-
-          const target = {
-            x: clamp(cand.x, -this.pitch.halfL + 1.8, this.pitch.halfL - 1.8),
-            z: clamp(cand.z, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5),
-          };
-          const passDist = dist2D(bot.x, bot.z, target.x, target.z);
-          if (passDist < 2.2 || passDist > PHYSICS.MAX_PASS_RANGE * 0.94) continue;
-
-          const tPlayer = isFtsReady ? passDist / PHYSICS.PASS_MAX_SPEED : (cand.f * cand.runDist) / Math.max(2.0, cand.vPlayer);
-          const calibratedSpeed = isFtsReady
-            ? null
-            : clamp((passDist / Math.max(0.28, tPlayer)) / 0.88, 5.0, PHYSICS.PASS_MAX_SPEED);
-          const effectiveAvgSpeed = calibratedSpeed ? calibratedSpeed * 0.88 : PHYSICS.PASS_MAX_SPEED * 0.8;
-          const tBall = passDist / Math.max(4.4, effectiveAvgSpeed);
-          const timeErr = isFtsReady ? 0 : Math.abs(tBall - tPlayer);
-
-          const mateOpen = this._evaluateMateShotOpenness(target.x, target.z, goalX, oppGk, opps);
-          const progress = (target.x - bot.x) * attackDir;
-          const isCutbackOrSquare = forwardDistToGoal <= pitchLen * 0.42 && progress <= 1.2 && Math.abs(target.z - bot.z) >= 1.6;
-          const cutbackBonus =
-            ((gkPointBlank || mateOpen.open) && isCutbackOrSquare ? 6.0 : 0) +
-            (isCutbackOrSquare ? 2.4 : 0) +
-            (mateOpen.open ? mateOpen.score * 1.4 : 0);
-
-          const roleBonus = roleBase + receiverAngleBase(target.x, target.z);
-
-          for (const [hx, hy] of [[0, 0], [0.58, 0], [-0.58, 0], [0, -0.74]]) {
-            const plan = buildPlanFromAim(
-              { x: bot.x, z: bot.z },
-              target,
-              'pass',
-              this.pitch,
-              hx,
-              hy,
-              calibratedSpeed
-            );
-            if (!plan) continue;
-            const isChip = hy <= -0.5;
-            let blocked = false;
-            let minOppClear = 99;
-            for (const opp of opps) {
-              if (opp.role === 'gk') continue;
-              const dCurve = minDistToCurve(plan, opp.x, opp.z, 14);
-              if (!isChip && dCurve < 1.82) {
-                blocked = true;
-                break;
-              }
-              if (
-                isChip &&
-                (dist2D(bot.x, bot.z, opp.x, opp.z) < 1.65 || dist2D(target.x, target.z, opp.x, opp.z) < 1.55)
-              ) {
-                blocked = true;
-                break;
-              }
-              minOppClear = Math.min(minOppClear, isChip ? 4.2 : dCurve);
-            }
-            if (blocked) continue;
-            if (!cand.fallback) foundUnblockedPrimary = true;
-
-            const narrowUrgency = goalAngleDeg < 22 ? 2.8 : 0;
-            const leadBonus = isFtsReady ? 0 : (cand.f - 0.5) * 3.8;
-            const fallbackPenalty = cand.fallback ? 3.0 : 0;
-            const score =
-              minOppClear * 2.0 +
-              progress * 0.5 +
-              roleBonus +
-              cutbackBonus +
-              narrowUrgency +
-              leadBonus -
-              timeErr * 1.45 -
-              fallbackPenalty +
-              (pressureDist < 4.0 ? 2.8 : -0.4);
-            if (score > bestPassScore) {
-              bestPassScore = score;
-              bestPass = plan;
-            }
-          }
-        }
-      }
-      return { plan: bestPass, score: bestPassScore };
-    };
-
-    const prioritizePass = gkPointBlank || (bot.aiShotCooldown || 0) > 0 || frontDefenders >= 1;
-    const bestPassRes = findBestPass();
-    const bestShotRes = findBestShot();
-
-    // When point-blank against GK, blocked by front defenders, or on shot cooldown after a save/block,
-    // evaluate cutback / square / recycling passes BEFORE attempting another shot!
-    if (prioritizePass) {
-      if (bestPassRes.plan && bestPassRes.score > 2.2) {
-        return bestPassRes.plan;
-      }
-      if (!gkPointBlank && bestShotRes.plan && bestShotRes.score > 3.2 && (bot.aiShotCooldown || 0) <= 0) {
-        return bestShotRes.plan;
-      }
-    } else {
-      if (bestShotRes.plan && bestShotRes.score > 2.4) {
-        return bestShotRes.plan;
-      }
-      if (bestPassRes.plan && (pressureDist < 4.8 || goalAngleDeg < 22 || bestPassRes.score > 4.6)) {
-        return bestPassRes.plan;
-      }
-    }
-
-    // 3. Otherwise dribble into open space (laterally away from GK when point-blank!)
-    const nearestOpp = opps
-      .filter((o) => o.role === 'outfield')
-      .sort((a, b) => dist2D(bot.x, bot.z, a.x, a.z) - dist2D(bot.x, bot.z, b.x, b.z))[0];
-    let targetZ = bot.z * 0.65;
-    if (gkPointBlank && oppGk) {
-      const awayDir = bot.z >= oppGk.z ? 1 : -1;
-      targetZ = clamp(bot.z + awayDir * 3.8, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5);
-    } else if (nearestOpp && dist2D(bot.x, bot.z, nearestOpp.x, nearestOpp.z) < 6.0) {
-      const avoidDir = bot.z >= nearestOpp.z ? 1 : -1;
-      targetZ = clamp(bot.z + avoidDir * 2.6, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5);
-    }
-    const dribbleCandidates = gkPointBlank
-      ? [
-          { x: bot.x - attackDir * 1.4, z: targetZ },
-          { x: bot.x + attackDir * 1.2, z: targetZ },
-          { x: bot.x - attackDir * 2.4, z: bot.z + (bot.z >= 0 ? -3.0 : 3.0) },
-        ]
-      : [
-          { x: bot.x + attackDir * PHYSICS.MAX_DRIBBLE_DIST * 0.85, z: targetZ },
-          { x: bot.x + attackDir * 3.5, z: -Math.sign(bot.z || 1) * 3.0 },
-          { x: bot.x - attackDir * 2.5, z: bot.z + (bot.z >= 0 ? -2.2 : 2.2) },
-        ];
-    for (const raw of dribbleCandidates) {
-      const t = {
-        x: clamp(raw.x, -this.pitch.halfL + 2.0, this.pitch.halfL - 2.0),
-        z: clamp(raw.z, -this.pitch.halfW + 1.5, this.pitch.halfW - 1.5),
-      };
-      const plan = buildPlanFromAim({ x: bot.x, z: bot.z }, t, 'dribble', this.pitch, 0, 0);
-      if (plan) return plan;
-    }
-    return this._buildBotMovePlan(bot, { x: bot.x + attackDir * 2.0, z: targetZ }, attackDir, 0);
+    return this.aiBrain ? this.aiBrain.planBallCarrier(this, bot, ctx) : null;
   }
 
   // ==================== COMPACT MULTIPLAYER SYNC & SOFT RECONCILIATION ====================
