@@ -4,7 +4,7 @@ import {
   PHYSICS,
   TIMINGS,
   isInOpponentPenaltyBox,
-} from './constants.js?v=20261227_utilityai';
+} from './constants.js?v=20261228_passdribble_ai';
 import {
   buildPlanFromAim,
   clamp,
@@ -14,7 +14,7 @@ import {
   minDistToCurve,
   minDistToSegment,
   resolveCornerBevel,
-} from './math.js?v=20261227_utilityai';
+} from './math.js?v=20261228_passdribble_ai';
 
 const GRID_COLS = 7;
 const GRID_ROWS = 5;
@@ -106,6 +106,12 @@ export class OutfieldUtilityAI {
     this._scratchAlt = { x: 0, z: 0 };
     this._scratchDest = { x: 0, z: 0 };
     this._scratchP0 = { x: 0, z: 0 };
+    this._dribDir = { x: 1, z: 0 };
+    this._dribEnd = { x: 0, z: 0 };
+    this._passP0 = { x: 0, z: 0 };
+    this._passP2 = { x: 0, z: 0 };
+    this._lastChosenAction = null;
+    this._lastPassTargetMate = null;
     this._scratchFracsShort = [1.0, 0.92];
     this._scratchFracsLong = [1.0, 0.92, 0.84, 0.76, 0.68, 0.56];
     this._scratchFracsFts = [0];
@@ -129,6 +135,10 @@ export class OutfieldUtilityAI {
       profile: PROFILE_MEDIUM,
       presser: null,
       humanHalf: 0,
+      carrierIntent: 'none',
+      passTargetBot: null,
+      passPlan: null,
+      supportOutletIndex: 0,
     };
 
     if (pitch) this._rebuildSpotGrid(pitch);
@@ -236,6 +246,10 @@ export class OutfieldUtilityAI {
     ctx.profile = getDifficultyProfile(sim.aiDifficulty, team);
     ctx.presser = null;
     ctx.humanHalf = this._getHumanHalfSign(this._teamOut);
+    ctx.carrierIntent = 'none';
+    ctx.passTargetBot = null;
+    ctx.passPlan = null;
+    ctx.supportOutletIndex = 0;
     return ctx;
   }
 
@@ -271,7 +285,13 @@ export class OutfieldUtilityAI {
       for (let i = 0; i < teamOut.length; i++) {
         const p = teamOut[i];
         if (!p.isBot && p.plan && p.plan.p2) {
-          this._addTakenTarget(p.plan.p2.x, p.plan.p2.z);
+          // CRITICAL: Never add a human carrier's pass/shoot target p2 as a repulsion obstacle!
+          // Otherwise teammates flee from the exact spot the player is passing to.
+          if (p.plan.action === 'move' || p.plan.action === 'dribble') {
+            this._addTakenTarget(p.plan.p2.x, p.plan.p2.z);
+          } else {
+            this._addTakenTarget(p.x, p.z);
+          }
         } else if (ctx.owner && ctx.owner.id === p.id && !p.isBot) {
           this._addTakenTarget(p.x, p.z);
         }
@@ -281,7 +301,7 @@ export class OutfieldUtilityAI {
       let carrierBot = null;
       const roles = this._roleMap;
 
-      // Plan presser/interceptor first, then cover/support so spacing respects primary runner
+      // Plan presser/interceptor/receive_pass first so cover/support bots respect their lanes & spots
       for (let pass = 0; pass < 2; pass++) {
         for (let i = 0; i < teamOut.length; i++) {
           const p = teamOut[i];
@@ -294,11 +314,13 @@ export class OutfieldUtilityAI {
             continue;
           }
 
-          const isPrimary = role === 'presser' || role === 'interceptor';
+          const isPrimary = role === 'presser' || role === 'interceptor' || role === 'receive_pass';
           if ((pass === 0 && !isPrimary) || (pass === 1 && isPrimary)) continue;
 
           let plan = null;
-          if (role === 'presser') {
+          if (role === 'receive_pass') {
+            plan = this._planReceivePass(sim, p, ctx.passPlan);
+          } else if (role === 'presser') {
             plan = this._planPresser(sim, p, ctx);
           } else if (role === 'interceptor') {
             plan = this._planInterceptor(sim, p, ctx);
@@ -326,6 +348,23 @@ export class OutfieldUtilityAI {
         const carrierPlan = this._runBallCarrierUtility(sim, carrierBot, ctx);
         carrierBot.plan = carrierPlan;
         carrierBot.ready = true;
+        // If AI carrier chose a pass, immediately lock the target bot into RECEIVE_PASS on the pass target
+        if (
+          this._lastChosenAction === 'pass' &&
+          this._lastPassTargetMate &&
+          this._lastPassTargetMate.isBot &&
+          this._lastPassTargetMate.id !== carrierBot.id &&
+          carrierPlan &&
+          carrierPlan.p2
+        ) {
+          const rx = this._lastPassTargetMate;
+          const keepFts = rx.plan && rx.plan.action === 'first_time_shot';
+          rx.aiRole = 'receive_pass';
+          if (!keepFts) {
+            rx.plan = this._planReceivePass(sim, rx, carrierPlan);
+            rx.ready = true;
+          }
+        }
       }
     }
   }
@@ -355,13 +394,58 @@ export class OutfieldUtilityAI {
     const owner = ctx.owner;
     const bp = ctx.ballPred;
 
-    // 1. Own team has possession (Attacking): carrier + distinct Support Spot teammates
+    // 1. Own team has possession (Attacking): distinguish PASS vs DRIBBLE vs SHOOT intent
     if (ctx.ownTeamHasBall) {
       let carrier = owner && owner.role === 'outfield' ? owner : null;
       if (carrier) {
         roles.set(carrier.id, 'carrier');
         ctx.presser = carrier;
       }
+
+      const ownerPlan = owner ? owner.plan : null;
+      if (ownerPlan && ownerPlan.action === 'pass' && ownerPlan.p2) {
+        // MODE A — PASS INTENT: lock the best-aligned teammate into RECEIVE_PASS (overrides all spacing!)
+        ctx.carrierIntent = 'pass';
+        ctx.passPlan = ownerPlan;
+        const p0 = ownerPlan.p0 || owner;
+        const p2 = ownerPlan.p2;
+        const pdx = p2.x - p0.x;
+        const pdz = p2.z - p0.z;
+        const plen = Math.hypot(pdx, pdz) || 1;
+        const pux = pdx / plen;
+        const puz = pdz / plen;
+
+        let bestRx = null;
+        let bestCost = Infinity;
+        for (let i = 0; i < n; i++) {
+          const p = teamOut[i];
+          if (carrier && p.id === carrier.id) continue;
+          const dEnd = dist2D(p.x, p.z, p2.x, p2.z);
+          const dSeg = minDistToSegment(p0.x, p0.z, p2.x, p2.z, p.x, p.z);
+          const dFromP0 = Math.max(0.5, dist2D(p0.x, p0.z, p.x, p.z));
+          const align = ((p.x - p0.x) * pux + (p.z - p0.z) * puz) / dFromP0;
+          const sticky = p.aiRole === 'receive_pass' ? -0.75 : 0;
+          const cost = dEnd * 0.72 + dSeg * 0.55 - clamp(align, -0.5, 1.0) * 2.2 + sticky;
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestRx = p;
+          }
+        }
+        if (bestRx && bestRx.isBot) {
+          ctx.passTargetBot = bestRx;
+          roles.set(bestRx.id, 'receive_pass');
+        }
+        for (let i = 0; i < n; i++) {
+          const p = teamOut[i];
+          if (carrier && p.id === carrier.id) continue;
+          if (bestRx && bestRx.isBot && p.id === bestRx.id) continue;
+          roles.set(p.id, 'support');
+        }
+        return;
+      }
+
+      // MODE B — DRIBBLE (or SHOOT) INTENT: teammates fan out into clean passing triangles
+      ctx.carrierIntent = ownerPlan && ownerPlan.action === 'shoot' ? 'shoot' : 'dribble';
       for (let i = 0; i < n; i++) {
         const p = teamOut[i];
         if (!carrier || p.id !== carrier.id) {
@@ -371,10 +455,24 @@ export class OutfieldUtilityAI {
       return;
     }
 
-    // 2. Defending (opponent has ball) OR Loose ball: STRICTLY 1 presser / interceptor
+    // 2. Defending (opponent has ball) OR Loose ball: STRICTLY 1 presser / interceptor / receive_pass
+    const isIncomingOwnPass = Boolean(
+      !owner &&
+      sim.ball.lastTouchTeam === ctx.team &&
+      sim.ball.curveAction === 'pass' &&
+      Math.hypot(sim.ball.vx, sim.ball.vz) > 0.6
+    );
     const refX = ctx.oppTeamHasBall && owner ? owner.x : bp.x;
     const refZ = ctx.oppTeamHasBall && owner ? owner.z : bp.z;
-    const primaryRole = ctx.oppTeamHasBall ? 'presser' : 'interceptor';
+    const primaryRole = ctx.oppTeamHasBall ? 'presser' : (isIncomingOwnPass ? 'receive_pass' : 'interceptor');
+    if (isIncomingOwnPass) {
+      ctx.carrierIntent = 'pass';
+      this._passP0.x = sim.ball.x;
+      this._passP0.z = sim.ball.z;
+      this._passP2.x = bp.x;
+      this._passP2.z = bp.z;
+      ctx.passPlan = { p0: this._passP0, p2: this._passP2 };
+    }
 
     let closestAny = null;
     let closestAnyDist = Infinity;
@@ -414,6 +512,9 @@ export class OutfieldUtilityAI {
 
     roles.set(primary.id, primaryRole);
     ctx.presser = primary;
+    if (primaryRole === 'receive_pass' && primary.isBot) {
+      ctx.passTargetBot = primary;
+    }
 
     if (n === 1) return;
 
@@ -442,6 +543,73 @@ export class OutfieldUtilityAI {
   }
 
   // ==================== OFF-BALL BEHAVIORS ====================
+  /**
+   * MODE A — PASS INTENT: Locked pass receiver overrides ALL spacing/repulsion/support-spot
+   * wandering and steps directly onto the predicted pass landing/intercept point.
+   */
+  _planReceivePass(sim, bot, passPlan) {
+    if (!passPlan || !passPlan.p2) {
+      this._scratchDest.x = clamp(sim.ball.x + sim.ball.vx * 0.35, -sim.pitch.halfL + 1.2, sim.pitch.halfL - 1.2);
+      this._scratchDest.z = clamp(sim.ball.z + sim.ball.vz * 0.35, -sim.pitch.halfW + 1.2, sim.pitch.halfW - 1.2);
+      return this._buildBotMovePlan(sim, bot, this._scratchDest, this._scratchDest.x - bot.x, this._scratchDest.z - bot.z);
+    }
+
+    const p0 = passPlan.p0 || sim.ball;
+    const p2 = passPlan.p2;
+
+    // Preserve primed first_time_shot ("Gelişine Şut") inside opponent box when pass arrives near foot
+    if (
+      bot.plan &&
+      bot.plan.action === 'first_time_shot' &&
+      isInOpponentPenaltyBox(bot, sim.pitch, sim.sidesSwapped) &&
+      (dist2D(bot.x, bot.z, p2.x, p2.z) <= 2.4 || minDistToSegment(p0.x, p0.z, p2.x, p2.z, bot.x, bot.z) <= 1.5)
+    ) {
+      bot.aiLastAction = 'first_time_shot';
+      return bot.plan;
+    }
+
+    const dEnd = dist2D(bot.x, bot.z, p2.x, p2.z);
+    let tx = p2.x;
+    let tz = p2.z;
+
+    if (dEnd < PHYSICS.MIN_PLAN_DIST) {
+      // Already standing right on pass target: take a tiny controlled step toward the incoming ball
+      const bdx = p0.x - p2.x;
+      const bdz = p0.z - p2.z;
+      const blen = Math.hypot(bdx, bdz) || 1;
+      tx = p2.x + (bdx / blen) * 0.85;
+      tz = p2.z + (bdz / blen) * 0.85;
+    } else if (dEnd > PHYSICS.MAX_MOVE_DIST * 0.95) {
+      // Distant lead pass: check if intercepting cleanly along the segment [0.42, 1.0] is closer
+      const sdx = p2.x - p0.x;
+      const sdz = p2.z - p0.z;
+      const lenSq = sdx * sdx + sdz * sdz;
+      if (lenSq > 1e-4) {
+        const t = clamp(((bot.x - p0.x) * sdx + (bot.z - p0.z) * sdz) / lenSq, 0.42, 1.0);
+        const qx = p0.x + sdx * t;
+        const qz = p0.z + sdz * t;
+        if (dist2D(bot.x, bot.z, qx, qz) <= PHYSICS.MAX_MOVE_DIST * 0.92) {
+          tx = lerp(qx, p2.x, 0.35);
+          tz = lerp(qz, p2.z, 0.35);
+        }
+      }
+    }
+
+    const padX = sim.pitch.halfL - PHYSICS.PLAYER_RADIUS - 0.55;
+    const padZ = sim.pitch.halfW - PHYSICS.PLAYER_RADIUS - 0.55;
+    tx = clamp(tx, -padX, padX);
+    tz = clamp(tz, -padZ, padZ);
+
+    bot.aiLastAction = 'receive_pass';
+    bot.aiTargetSpotX = tx;
+    bot.aiTargetSpotZ = tz;
+    bot.aiSpotCommitUntil = sim.simTime + 0.3;
+
+    this._scratchDest.x = tx;
+    this._scratchDest.z = tz;
+    return this._buildBotMovePlan(sim, bot, this._scratchDest, tx - bot.x, tz - bot.z);
+  }
+
   _planPresser(sim, bot, ctx) {
     const owner = ctx.owner;
     const ad = ctx.attackDir;
@@ -607,15 +775,66 @@ export class OutfieldUtilityAI {
       }
     }
 
-    // 2. Score pre-allocated 7x5 Support Spot grid
-    const refX = ctx.ownTeamHasBall && owner ? owner.x : ctx.ballPred.x;
-    const refZ = ctx.ownTeamHasBall && owner ? owner.z : ctx.ballPred.z;
+    // 2. Score pre-allocated 7x5 Support Spot grid (Intent-Aware: PASS follow-up vs DRIBBLE triangle)
+    const isPassIntent = ctx.carrierIntent === 'pass' && Boolean(ctx.passPlan && ctx.passPlan.p2);
+    const isDribbleIntent = ctx.ownTeamHasBall && !isPassIntent && Boolean(owner);
+    const outletIdx = ctx.supportOutletIndex;
+    ctx.supportOutletIndex += 1;
+
+    // Anchor coordinates:
+    // - PASS intent: anchor around pass landing spot (follow-up give-and-go / cutback), clear pass lane!
+    // - DRIBBLE intent: read carrier position + movement/dribble vector so outlets stay reachable & open!
+    let refX = ctx.ownTeamHasBall && owner ? owner.x : ctx.ballPred.x;
+    let refZ = ctx.ownTeamHasBall && owner ? owner.z : ctx.ballPred.z;
+    let passP0x = refX;
+    let passP0z = refZ;
+    let passP2x = refX;
+    let passP2z = refZ;
+
+    const dribDir = this._dribDir;
+    const dribEnd = this._dribEnd;
+    if (isPassIntent) {
+      passP0x = ctx.passPlan.p0 ? ctx.passPlan.p0.x : refX;
+      passP0z = ctx.passPlan.p0 ? ctx.passPlan.p0.z : refZ;
+      passP2x = ctx.passPlan.p2.x;
+      passP2z = ctx.passPlan.p2.z;
+      refX = passP2x;
+      refZ = passP2z;
+    } else if (isDribbleIntent && owner) {
+      if (owner.plan && owner.plan.action === 'dribble' && owner.plan.p2) {
+        dribEnd.x = owner.plan.p2.x;
+        dribEnd.z = owner.plan.p2.z;
+        const ddx = dribEnd.x - owner.x;
+        const ddz = dribEnd.z - owner.z;
+        const dlen = Math.hypot(ddx, ddz) || 1;
+        dribDir.x = ddx / dlen;
+        dribDir.z = ddz / dlen;
+      } else {
+        const vmag = Math.hypot(owner.vx || 0, owner.vz || 0);
+        if (vmag > 0.5) {
+          dribDir.x = owner.vx / vmag;
+          dribDir.z = owner.vz / vmag;
+          dribEnd.x = clamp(owner.x + owner.vx * 0.45, -sim.pitch.halfL + 1.8, sim.pitch.halfL - 1.8);
+          dribEnd.z = clamp(owner.z + owner.vz * 0.45, -sim.pitch.halfW + 1.5, sim.pitch.halfW - 1.5);
+        } else {
+          dribDir.x = ad;
+          dribDir.z = 0;
+          dribEnd.x = clamp(owner.x + ad * 2.5, -sim.pitch.halfL + 1.8, sim.pitch.halfL - 1.8);
+          dribEnd.z = owner.z;
+        }
+      }
+      refX = dribEnd.x;
+      refZ = dribEnd.z;
+    }
+    const perpX = -dribDir.z;
+    const perpZ = dribDir.x;
+
     const carrierWide = Math.abs(refZ) >= sim.pitch.goalHalfW * 0.72;
     const carrierNearGk = Boolean(oppGk && dist2D(refX, refZ, oppGk.x, oppGk.z) < 5.0);
     const humanHalf = ctx.humanHalf;
     const spotGrid = this.spotGrid;
     const commitActive = sim.simTime < (bot.aiSpotCommitUntil || 0);
-    const maxRange = PHYSICS.MAX_PASS_RANGE * 0.92;
+    const maxRange = isDribbleIntent ? PHYSICS.MAX_PASS_RANGE * 0.78 : PHYSICS.MAX_PASS_RANGE * 0.92;
     const goalX = ctx.oppGoalX;
     const goalHalfW = sim.pitch.goalHalfW;
 
@@ -671,6 +890,38 @@ export class OutfieldUtilityAI {
       }
       score += Math.min(25, atkVal);
 
+      // 3b) Mode-Specific Intent Adjustments (PASS lane clearance vs DRIBBLE passing triangle)
+      if (isPassIntent) {
+        // Non-target teammates stay clear of the active pass corridor & landing point!
+        const laneDist = minDistToSegment(passP0x, passP0z, passP2x, passP2z, s.x, s.z);
+        if (laneDist < 2.4) score -= 45;
+        if (dist2D(s.x, s.z, passP2x, passP2z) < 4.2) score -= 45;
+      } else if (isDribbleIntent && owner) {
+        // Never block the dribbler's corridor!
+        if (minDistToSegment(owner.x, owner.z, dribEnd.x, dribEnd.z, s.x, s.z) < 2.2) {
+          score -= 35;
+        }
+        const relX = s.x - dribEnd.x;
+        const relZ = s.z - dribEnd.z;
+        const fwdProj = relX * dribDir.x + relZ * dribDir.z;
+        const latProj = Math.abs(relX * perpX + relZ * perpZ);
+        if (outletIdx === 0) {
+          // Option 1: Forward / diagonal / cutback outlet ahead of dribble lane
+          if (fwdProj >= 1.2 && fwdProj <= 8.5 && latProj >= 2.2 && latProj <= 7.5) {
+            score += 18;
+          } else if (fwdProj >= 0.0 && latProj >= 1.8) {
+            score += 9;
+          }
+        } else {
+          // Option 2+: Safe lateral / trailing support triangle at playable pass distance
+          if (fwdProj >= -4.5 && fwdProj <= 2.5 && latProj >= 3.2 && latProj <= 7.8 && distFromCarrier >= 3.8 && distFromCarrier <= 9.5) {
+            score += 18;
+          } else if (fwdProj >= -5.5 && fwdProj <= 3.5 && latProj >= 2.2) {
+            score += 8;
+          }
+        }
+      }
+
       // 4) Team Spacing (-40 penalty if too close to another teammate)
       let minMateDist = 99;
       for (let t = 0; t < this._takenCount; t++) {
@@ -681,7 +932,7 @@ export class OutfieldUtilityAI {
         score -= 40 * clamp((5.5 - minMateDist) / 2.2, 0.35, 1.0);
       }
 
-      if (distFromCarrier > maxRange) score -= 12;
+      if (distFromCarrier > maxRange) score -= isDribbleIntent ? 24 : 12;
       score -= dist2D(bot.x, bot.z, s.x, s.z) * 0.45;
 
       // 5) Anti-Jitter Hysteresis (+profile.hysteresisBonus)
@@ -832,6 +1083,8 @@ export class OutfieldUtilityAI {
       bot.aiActionCommitUntil = sim.simTime + profile.commitWindow;
     }
     bot.aiLastAction = chosenAction;
+    this._lastChosenAction = chosenAction;
+    this._lastPassTargetMate = chosenAction === 'pass' ? (passRes.targetMate || null) : null;
 
     if (chosenPlan) return chosenPlan;
     this._scratchDest.x = bot.x + ad * 2.2;
@@ -969,6 +1222,7 @@ export class OutfieldUtilityAI {
     let bestPlan = null;
     let bestScore = -999;
     let bestSafeGroundScore = 0;
+    let bestMate = null;
 
     this._scratchP0.x = bot.x;
     this._scratchP0.z = bot.z;
@@ -1096,12 +1350,13 @@ export class OutfieldUtilityAI {
           if (s > bestScore) {
             bestScore = s;
             bestPlan = plan;
+            bestMate = mate;
           }
         }
       }
     }
 
-    return { score: bestPlan ? bestScore : 0, plan: bestPlan, bestSafeGroundScore };
+    return { score: bestPlan ? bestScore : 0, plan: bestPlan, bestSafeGroundScore, targetMate: bestMate };
   }
 
   _scoreDribble(sim, bot, ctx, forwardDistToGoal, gkPointBlank, nearestOpp) {

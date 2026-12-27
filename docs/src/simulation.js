@@ -8,7 +8,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261227_utilityai';
+} from './constants.js?v=20261228_passdribble_ai';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -23,14 +23,14 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261227_utilityai';
+} from './math.js?v=20261228_passdribble_ai';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261227_utilityai';
-import { OutfieldUtilityAI } from './ai-utility.js?v=20261227_utilityai';
+} from './kits.js?v=20261228_passdribble_ai';
+import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_passdribble_ai';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;
@@ -431,8 +431,13 @@ export class MatchSimulation {
     // Allow a GK holding the ball (catch/restart/back-pass) to plan a distribution pass or punt!
     if (p.role === 'gk' && !isCarrier) return null;
 
+    const prevPlan = p.plan;
+    const prevAction = prevPlan ? prevPlan.action : null;
     if (!rawPlan) {
       p.plan = null;
+      if (!this.isClientReplica && !p.isBot && this.aiPlannedThisTurn) {
+        this._computeAllBotPlans(p.team, true);
+      }
       return null;
     }
 
@@ -468,9 +473,16 @@ export class MatchSimulation {
       isStrike ? (rawPlan.hitY || 0) : 0
     );
     p.plan = clamped;
-    // Dynamically update teammate bots on the human's team using throttled Utility AI cadence!
+    // Dynamically update teammate bots on the human's team: force immediate refresh when intent switches
+    // or a pass target is redirected significantly (> 1.8u) so RECEIVE_PASS locks/switches/releases instantly!
     if (!this.isClientReplica && !p.isBot && this.aiPlannedThisTurn) {
-      this._computeAllBotPlans(p.team, false);
+      const passTargetShifted =
+        action === 'pass' &&
+        prevAction === 'pass' &&
+        prevPlan?.p2 &&
+        clamped?.p2 &&
+        Math.hypot(clamped.p2.x - prevPlan.p2.x, clamped.p2.z - prevPlan.p2.z) > 1.8;
+      this._computeAllBotPlans(p.team, prevAction !== action || passTargetShifted);
     }
     return clamped;
   }

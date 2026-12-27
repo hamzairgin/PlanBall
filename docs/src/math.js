@@ -1,5 +1,5 @@
 // Shared quadratic Bezier, Ball Strike Point (hitX, hitY) & 3D loft/spin math
-import { CURVE_LIMITS, PHYSICS, STRIKE_CURVE_LIMITS, getMaxRangeForAction } from './constants.js?v=20261227_utilityai';
+import { CURVE_LIMITS, PHYSICS, STRIKE_CURVE_LIMITS, getMaxRangeForAction } from './constants.js?v=20261228_passdribble_ai';
 
 export function clamp(val, min, max) {
   return val < min ? min : val > max ? max : val;

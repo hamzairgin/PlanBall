@@ -1,7 +1,7 @@
 // Main application controller wiring menus, Training Mode, Dual-Channel PeerJS 60 FPS Multiplayer,
 // interactive Ball Strike Point widget, and FPS & Ping telemetry.
-import * as THREE from '../vendor/three.module.js?v=20261227_utilityai';
-import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261227_utilityai';
+import * as THREE from '../vendor/three.module.js?v=20261228_passdribble_ai';
+import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_passdribble_ai';
 import {
   BOOT_COLORS,
   DEFAULT_TEAM_KITS,
@@ -16,14 +16,14 @@ import {
   pickContrastingKit,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261227_utilityai';
-import { MatchSimulation } from './simulation.js?v=20261227_utilityai';
-import { GameRenderer } from './renderer.js?v=20261227_utilityai';
-import { InputController } from './input.js?v=20261227_utilityai';
-import { ArcadeAudio } from './audio.js?v=20261227_utilityai';
-import { PeerMultiplayer } from './network.js?v=20261227_utilityai';
-import { buildPlanFromAim } from './math.js?v=20261227_utilityai';
-import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261227_utilityai';
+} from './kits.js?v=20261228_passdribble_ai';
+import { MatchSimulation } from './simulation.js?v=20261228_passdribble_ai';
+import { GameRenderer } from './renderer.js?v=20261228_passdribble_ai';
+import { InputController } from './input.js?v=20261228_passdribble_ai';
+import { ArcadeAudio } from './audio.js?v=20261228_passdribble_ai';
+import { PeerMultiplayer } from './network.js?v=20261228_passdribble_ai';
+import { buildPlanFromAim } from './math.js?v=20261228_passdribble_ai';
+import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_passdribble_ai';
 import {
   ROUND_KEYS,
   createTournament,
@@ -31,7 +31,7 @@ import {
   getPlayerCurrentMatch,
   getTeamById,
   recordPlayerMatchAndAdvance,
-} from './tournament.js?v=20261227_utilityai';
+} from './tournament.js?v=20261228_passdribble_ai';
 import {
   subscribeAuthState,
   signInWithGoogle,
@@ -46,8 +46,8 @@ import {
   fetchLeaderboard,
   resetAllLeaderboardStats,
   refreshUserProfile,
-} from '../firebase-auth.js?v=20261227_utilityai';
-import { validateUsername } from '../profanity-filter.js?v=20261227_utilityai';
+} from '../firebase-auth.js?v=20261228_passdribble_ai';
+import { validateUsername } from '../profanity-filter.js?v=20261228_passdribble_ai';
 
 const $ = (id) => document.getElementById(id);
 
