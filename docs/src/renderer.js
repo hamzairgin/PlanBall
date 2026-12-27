@@ -1,5 +1,5 @@
 // Bright 3D overhead renderer with 3 custom procedural arenas: Sokak, Halisaha, Orman (Three.js)
-import * as THREE from '../vendor/three.module.js?v=20261228_passdribble_ai';
+import * as THREE from '../vendor/three.module.js?v=20261228_kickoff_parry_funaut';
 import {
   ACTION_COLORS,
   DEFAULT_ARENA,
@@ -7,9 +7,9 @@ import {
   TEAM_COLORS,
   getMaxRangeForAction,
   sanitizeArenaId,
-} from './constants.js?v=20261228_passdribble_ai';
-import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261228_passdribble_ai';
-import { t } from './i18n.js?v=20261228_passdribble_ai';
+} from './constants.js?v=20261228_kickoff_parry_funaut';
+import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261228_kickoff_parry_funaut';
+import { t } from './i18n.js?v=20261228_kickoff_parry_funaut';
 import {
   DEFAULT_TEAM_KITS,
   TEAM_KITS,
@@ -17,7 +17,7 @@ import {
   buildToyCharacterMesh,
   pickGkKit,
   sanitizeKitId,
-} from './kits.js?v=20261228_passdribble_ai';
+} from './kits.js?v=20261228_kickoff_parry_funaut';
 
 function createSeededRng(seed) {
   let s = seed % 2147483647;
@@ -3838,23 +3838,40 @@ export class GameRenderer {
           leftLeg.rotation.x = 0.34;
           rightLeg.rotation.x = -0.34;
         } else {
-          // Short controlled hop-and-stretch (~60 deg lean + full reaching dive arm) along arc
           const localDiveSign = (Math.cos(p.facing) >= 0 ? 1 : -1) * Math.sign(p.gkDiveDir);
           const diveDur = PHYSICS.GK_DIVE_DURATION || 0.36;
           const progress = clamp(1 - p.gkDiveTimer / diveDur, 0, 1);
-          const leanEase = clamp(progress / 0.22, 0.35, 1);
-          const hopY = Math.sin(progress * Math.PI) * 0.34;
-          rig.rotation.x = localDiveSign * 1.05 * leanEase;
-          rig.position.y = 0.08 + hopY;
-          if (localDiveSign < 0) {
-            leftArm.rotation.set(0.16, 0, 2.48);
-            rightArm.rotation.set(-0.72, 0, 0.55);
+          if (p.gkDiveMode === 'low_corner_parry') {
+            // Full-extension horizontal low far-corner dive & lateral parry stretch!
+            const leanEase = clamp(progress / 0.18, 0.42, 1);
+            const hopY = Math.sin(progress * Math.PI) * 0.16;
+            rig.rotation.x = localDiveSign * 1.36 * leanEase;
+            rig.position.y = -0.16 + hopY;
+            if (localDiveSign < 0) {
+              leftArm.rotation.set(0.12, 0, 2.65);
+              rightArm.rotation.set(-0.28, 0, 2.25);
+            } else {
+              rightArm.rotation.set(-0.12, 0, 2.65);
+              leftArm.rotation.set(0.28, 0, 2.25);
+            }
+            leftLeg.rotation.z = -0.16;
+            rightLeg.rotation.z = 0.16;
           } else {
-            rightArm.rotation.set(-0.16, 0, 2.48);
-            leftArm.rotation.set(0.72, 0, 0.55);
+            // Short controlled hop-and-stretch (~60 deg lean + full reaching dive arm) along arc
+            const leanEase = clamp(progress / 0.22, 0.35, 1);
+            const hopY = Math.sin(progress * Math.PI) * 0.34;
+            rig.rotation.x = localDiveSign * 1.05 * leanEase;
+            rig.position.y = 0.08 + hopY;
+            if (localDiveSign < 0) {
+              leftArm.rotation.set(0.16, 0, 2.48);
+              rightArm.rotation.set(-0.72, 0, 0.55);
+            } else {
+              rightArm.rotation.set(-0.16, 0, 2.48);
+              leftArm.rotation.set(0.72, 0, 0.55);
+            }
+            leftLeg.rotation.z = -0.22;
+            rightLeg.rotation.z = 0.22;
           }
-          leftLeg.rotation.z = -0.22;
-          rightLeg.rotation.z = 0.22;
         }
       } else if (p.gkRecoverTimer > 0) {
         const frac = clamp(p.gkRecoverTimer / (PHYSICS.GK_RECOVER_DURATION || 0.22), 0, 1);
@@ -3864,8 +3881,9 @@ export class GameRenderer {
           rightArm.rotation.set(-0.22 - 0.8 * frac, 0, 0.4 * frac);
         } else {
           const localDiveSign = (Math.cos(p.facing) >= 0 ? 1 : -1) * Math.sign(p.gkDiveDir);
-          rig.rotation.x = localDiveSign * 1.05 * frac;
-          rig.position.y = 0.08 * frac;
+          const tilt = p.gkDiveMode === 'low_corner_parry' ? 1.36 : 1.05;
+          rig.rotation.x = localDiveSign * tilt * frac;
+          rig.position.y = (p.gkDiveMode === 'low_corner_parry' ? -0.16 : 0.08) * frac;
           leftArm.rotation.set(0.22, 0, 1.3 * frac);
           rightArm.rotation.set(-0.22, 0, 1.3 * frac);
         }

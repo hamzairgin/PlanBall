@@ -312,4 +312,83 @@ export class ArcadeAudio {
     osc.start(now);
     osc.stop(now + 0.08);
   }
+
+  playTreeRustle() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    // Soft wood branch thud
+    const thud = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(140, now);
+    thud.frequency.exponentialRampToValueAtTime(62, now + 0.14);
+    thudGain.gain.setValueAtTime(0.18, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    thud.connect(thudGain).connect(this._out());
+    thud.start(now);
+    thud.stop(now + 0.17);
+
+    // Filtered noise burst for rustling leaves
+    const sr = this.ctx.sampleRate;
+    const dur = 0.28;
+    const buf = this.ctx.createBuffer(1, Math.floor(sr * dur), sr);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.frequency.exponentialRampToValueAtTime(780, now + dur);
+    filter.Q.value = 1.6;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.16, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(filter).connect(nGain).connect(this._out());
+    noise.start(now);
+    noise.stop(now + dur + 0.02);
+  }
+
+  playGlassShatter() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    // Crystalline glass chime shards
+    const freqs = [2650, 3420, 4180, 5120, 6100];
+    freqs.forEach((f, idx) => {
+      const start = now + idx * 0.022;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, start);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.72, start + 0.14);
+      g.gain.setValueAtTime(0.075 / (1 + idx * 0.2), start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
+      osc.connect(g).connect(this._out());
+      osc.start(start);
+      osc.stop(start + 0.18);
+    });
+
+    // Crisp high-pass crackle noise burst
+    const sr = this.ctx.sampleRate;
+    const dur = 0.34;
+    const buf = this.ctx.createBuffer(1, Math.floor(sr * dur), sr);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      const env = Math.pow(1 - i / data.length, 1.8);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 2400;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.22, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(hp).connect(ng).connect(this._out());
+    noise.start(now);
+    noise.stop(now + dur + 0.02);
+  }
 }

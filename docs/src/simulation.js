@@ -8,7 +8,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261228_passdribble_ai';
+} from './constants.js?v=20261228_kickoff_parry_funaut';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -23,14 +23,14 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261228_passdribble_ai';
+} from './math.js?v=20261228_kickoff_parry_funaut';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_passdribble_ai';
-import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_passdribble_ai';
+} from './kits.js?v=20261228_kickoff_parry_funaut';
+import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_kickoff_parry_funaut';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;
@@ -146,6 +146,8 @@ export class MatchSimulation {
       topspin: 0.0,
       spin: 0,
       outHighEmitted: false,
+      escapeStuck: false,
+      escapeBaseY: 0,
       trail: [],
     };
   }
@@ -199,6 +201,7 @@ export class MatchSimulation {
         gkBallMode: null,
         gkDiveCooldown: 0,
         gkDiveDir: 0,
+        gkDiveMode: null,
         bumpCooldown: 0,
         aiShotCooldown: 0,
         plan: null,
@@ -256,6 +259,7 @@ export class MatchSimulation {
           gkBallMode: null,
           gkDiveCooldown: 0,
           gkDiveDir: 0,
+          gkDiveMode: null,
           bumpCooldown: 0,
           aiShotCooldown: 0,
           aiRole: null,
@@ -311,6 +315,7 @@ export class MatchSimulation {
       p.gkHasBall = false;
       p.gkBallMode = null;
       p.gkDiveCooldown = 0;
+      p.gkDiveMode = null;
       p.curveMaxDist = 0;
 
       const attackDir = this.getTeamAttackDir(p.team);
@@ -522,7 +527,7 @@ export class MatchSimulation {
     }
   }
 
-  _triggerGkDive(gk, explicitDir, wantJump = false) {
+  _triggerGkDive(gk, explicitDir, wantJump = false, diveMode = 'normal') {
     if (
       gk.gkDiveCooldown > 0 ||
       gk.gkDiveTimer > 0 ||
@@ -537,6 +542,7 @@ export class MatchSimulation {
       gk.gkJumpTimer = PHYSICS.GK_JUMP_DURATION || 0.44;
       gk.gkDiveTimer = 0;
       gk.gkDiveDir = 0;
+      gk.gkDiveMode = 'jump';
       gk.gkRecoverTimer = 0;
       gk.gkDiveCooldown = PHYSICS.GK_DIVE_COOLDOWN;
       gk.gkUseTarget = false;
@@ -559,11 +565,12 @@ export class MatchSimulation {
       dir = 0;
     }
     gk.gkDiveDir = dir;
+    gk.gkDiveMode = dir !== 0 ? (diveMode || 'normal') : 'normal';
     gk.gkDiveTimer = PHYSICS.GK_DIVE_DURATION;
     gk.gkRecoverTimer = 0;
     gk.gkDiveCooldown = PHYSICS.GK_DIVE_COOLDOWN;
     gk.gkUseTarget = false;
-    this._emit('gk_dive', { team: gk.team, x: gk.x, z: gk.z, dir });
+    this._emit('gk_dive', { team: gk.team, x: gk.x, z: gk.z, dir, mode: gk.gkDiveMode });
   }
 
   _allHumanOutfieldReady() {
@@ -691,32 +698,131 @@ export class MatchSimulation {
       }
     } else if (this.phase === 'restart_pause') {
       this.phaseTimer = Math.max(0, this.phaseTimer - dt);
+      if ((this.arena === 'sokak' || this.arena === 'orman') && !this.realisticRules) {
+        this._updateEscapeBall(dt);
+      }
       if (!this.isClientReplica && this.phaseTimer <= 0) {
         this._applyPendingRestart();
       }
     }
   }
 
+  _updateEscapeBall(dt) {
+    const b = this.ball;
+    const r = PHYSICS.BALL_RADIUS;
+    const halfL = this.pitch.halfL;
+    const halfW = this.pitch.halfW;
+    const funEvent = this.pendingRestart ? this.pendingRestart.funEvent : null;
+
+    if (b.escapeStuck) {
+      // Gentle leaf-sway oscillation while lodged in Orman tree canopy
+      b.vx = 0;
+      b.vz = 0;
+      b.vy = 0;
+      b.y = b.escapeBaseY + Math.sin(this.simTime * 6.5) * 0.08;
+      return;
+    }
+
+    b.x += b.vx * dt;
+    b.z += b.vz * dt;
+    b.vy -= PHYSICS.GRAVITY * dt;
+    b.y += b.vy * dt;
+
+    if (b.y <= r) {
+      b.y = r;
+      if (b.vy < -1.8) {
+        b.vy = -b.vy * 0.45;
+        b.vx *= 0.84;
+        b.vz *= 0.84;
+      } else {
+        b.vy = 0;
+        const drag = Math.exp(-1.7 * dt);
+        b.vx *= drag;
+        b.vz *= drag;
+      }
+    } else {
+      const airDrag = Math.exp(-0.42 * dt);
+      b.vx *= airDrag;
+      b.vz *= airDrag;
+    }
+
+    if (funEvent === 'tree_stuck' && this.arena === 'orman') {
+      if ((Math.abs(b.x) > halfL + 4.2 || Math.abs(b.z) > halfW + 3.8) && b.y >= 2.0) {
+        b.escapeStuck = true;
+        b.escapeBaseY = clamp(b.y, 3.4, 5.2);
+        b.y = b.escapeBaseY;
+        b.vx *= 0.08;
+        b.vz *= 0.08;
+        b.vy = 0;
+        return;
+      }
+    } else if (funEvent === 'window_break' && this.arena === 'sokak') {
+      if (Math.abs(b.x) > halfL + 7.2) {
+        b.x = Math.sign(b.x) * (halfL + 7.2);
+        b.vx = -b.vx * 0.35;
+        b.vy *= 0.45;
+      }
+      if (Math.abs(b.z) > halfW + 6.2) {
+        b.z = Math.sign(b.z) * (halfW + 6.2);
+        b.vz = -b.vz * 0.35;
+        b.vy *= 0.45;
+      }
+    }
+
+    // Outer safety bounds so escaped ball stays visible inside the surrounding map
+    const maxX = halfL + 14;
+    const maxZ = halfW + 11;
+    if (Math.abs(b.x) > maxX) {
+      b.x = Math.sign(b.x) * maxX;
+      b.vx = -b.vx * 0.25;
+    }
+    if (Math.abs(b.z) > maxZ) {
+      b.z = Math.sign(b.z) * maxZ;
+      b.vz = -b.vz * 0.25;
+    }
+  }
+
   _scheduleRestart(info) {
     if (this.isClientReplica || this.phase !== 'push') return;
-    this.pendingRestart = { ...info };
+    const isEscapeArena = (this.arena === 'sokak' || this.arena === 'orman') && !this.realisticRules;
+    const exitY = info.exitY !== undefined ? info.exitY : this.ball.y;
+    const highThreshold = PHYSICS.HIGH_AUT_HEIGHT_THRESHOLD || 4.0;
+    const isHighAut = isEscapeArena && info.kind === 'out' && exitY >= highThreshold;
+    const funEvent = isHighAut ? (this.arena === 'orman' ? 'tree_stuck' : 'window_break') : null;
+    const dur = isHighAut
+      ? (TIMINGS.FUN_AUT_BANNER_DURATION || 1.85)
+      : isEscapeArena
+        ? (TIMINGS.ESCAPE_RESTART_DURATION || 1.65)
+        : (TIMINGS.RESTART_BANNER_DURATION || 1.05);
+
+    this.pendingRestart = { ...info, funEvent };
     this.phase = 'restart_pause';
-    this.phaseDuration = TIMINGS.RESTART_BANNER_DURATION || 1.05;
-    this.phaseTimer = TIMINGS.RESTART_BANNER_DURATION || 1.05;
+    this.phaseDuration = dur;
+    this.phaseTimer = dur;
     this.phaseElapsed = 0;
     this.ball.curveActive = false;
-    this.ball.vx = 0;
-    this.ball.vz = 0;
-    this.ball.vy = 0;
     this.ball.ownerId = null;
-    this.ball.trail = [];
+    this.ball.escapeStuck = false;
+    this.ball.escapeBaseY = 0;
+    if (!isEscapeArena) {
+      this.ball.vx = 0;
+      this.ball.vz = 0;
+      this.ball.vy = 0;
+      this.ball.trail = [];
+    }
     for (const p of this.players) {
       p.curveActive = false;
       p.vx = 0;
       p.vz = 0;
       p.plan = null;
     }
-    this._emit('restart_banner', { kind: info.kind, team: info.team });
+    this._emit('restart_banner', {
+      kind: info.kind,
+      team: info.team,
+      funEvent,
+      x: this.ball.x,
+      z: this.ball.z,
+    });
   }
 
   _applyPendingRestart() {
@@ -742,6 +848,7 @@ export class MatchSimulation {
       p.gkDiveTimer = 0;
       p.gkJumpTimer = 0;
       p.gkRecoverTimer = 0;
+      p.gkDiveMode = null;
       p.bumpOffX = 0;
       p.bumpOffZ = 0;
       p.bumpSlowTimer = 0;
@@ -1207,10 +1314,17 @@ export class MatchSimulation {
               (gk.gkRecoverTimer || 0) <= 0;
 
             if (inLateWindow && readyToAct) {
-              if (Math.abs(targetZ - gk.z) <= 1.3 && predictedY >= 1.25 && predictedY <= barY + 0.2) {
-                this._triggerGkDive(gk, 0, true);
+              const absPredZFrac = Math.abs(predictedZ) / Math.max(1, this.pitch.goalHalfW);
+              const isLowFarCorner =
+                absPredZFrac >= (PHYSICS.GK_LOW_CORNER_Z_FRAC || 0.62) &&
+                predictedY <= (PHYSICS.GK_LOW_CORNER_MAX_Y || 1.35) &&
+                Math.max(vxToward, liveVxToward) >= 8.0;
+              if (isLowFarCorner && Math.abs(targetZ - gk.z) > 0.22) {
+                this._triggerGkDive(gk, Math.sign(targetZ - gk.z) || Math.sign(predictedZ), false, 'low_corner_parry');
+              } else if (Math.abs(targetZ - gk.z) <= 1.3 && predictedY >= 1.25 && predictedY <= barY + 0.2) {
+                this._triggerGkDive(gk, 0, true, 'jump');
               } else if (Math.abs(targetZ - gk.z) > 0.42 && Math.max(vxToward, liveVxToward) > 5.5) {
-                this._triggerGkDive(gk, Math.sign(targetZ - gk.z), false);
+                this._triggerGkDive(gk, Math.sign(targetZ - gk.z), false, 'normal');
               }
             }
           }
@@ -1246,6 +1360,9 @@ export class MatchSimulation {
         gk.gkRecoverTimer = Math.max(0, gk.gkRecoverTimer - dt);
         desiredVz = 0;
         rate = PHYSICS.GK_DECEL * 1.8;
+        if (gk.gkRecoverTimer <= 0) {
+          gk.gkDiveMode = null;
+        }
       } else if (gk.isBot && (gk.gkJumpTimer || 0) > 0 && gk.gkUseTarget) {
         // Subtle lateral drift during vertical leap to cover top-corner aerial finishes
         const diff = gk.gkTargetZ - gk.z;
@@ -1717,6 +1834,14 @@ export class MatchSimulation {
 
       if (dist < minDist) {
         const fromTeammate = (this.ball.lastTouch?.team || this.ball.lastTouchTeam) === gk.team;
+        const ballSpd = Math.hypot(this.ball.vx, this.ball.vz);
+        const absBallZFrac = Math.abs(this.ball.z) / Math.max(1, this.pitch.goalHalfW);
+        const isLowFarCornerHit =
+          !fromTeammate &&
+          this.ball.y <= (PHYSICS.GK_LOW_CORNER_MAX_Y || 1.35) &&
+          ballSpd >= 8.5 &&
+          (absBallZFrac >= (PHYSICS.GK_LOW_CORNER_Z_FRAC || 0.62) || gk.gkDiveMode === 'low_corner_parry');
+
         if (!fromTeammate) {
           const shooterId = this.ball.lastShooterId || this.ball.lastTouch?.playerId;
           const shooter = shooterId ? this.players.find((pl) => pl.id === shooterId) : null;
@@ -1725,6 +1850,40 @@ export class MatchSimulation {
           }
         }
         this.ball.lastShooterId = null;
+
+        // Low Far-Corner Parry ("Uzanıp Yana Çelme"): forceful lateral deflection wide toward corner/sideline
+        if (isLowFarCornerHit) {
+          const sideSign = Math.sign(this.ball.z || gk.gkDiveDir || 1) || 1;
+          const defendSign = this.getTeamDefendSign(gk.team);
+          const parrySpd = clamp(ballSpd * 0.54, 9.0, 14.0);
+          this.ball.x += -defendSign * 0.3;
+          this.ball.z += sideSign * 0.34;
+          this.ball.vx = -defendSign * parrySpd * 0.38;
+          this.ball.vz = sideSign * parrySpd * 0.92;
+          this.ball.vy = clamp(2.6 + ballSpd * 0.08, 2.6, 4.5);
+          this.ball.ownerId = null;
+          this.ball.curveActive = false;
+          this.ball.trail = [];
+          this.ball.kickImmunityId = gk.id;
+          this.ball.kickImmunityTimer = 0.28;
+          this._recordBallTouch(gk);
+          gk.gkDiveMode = 'low_corner_parry';
+          gk.gkDiveDir = sideSign;
+          if (gk.gkDiveTimer <= 0) gk.gkDiveTimer = PHYSICS.GK_DIVE_DURATION;
+          gk.kickAnim = 0.55;
+          if (this.phase === 'push' && this.phaseTimer < 0.9) {
+            this.phaseTimer = 0.9;
+          }
+          this._emit('save', {
+            team: gk.team,
+            x: this.ball.x,
+            z: this.ball.z,
+            diving: true,
+            parry: true,
+          });
+          return;
+        }
+
         this.ball.ownerId = gk.id;
         this.ball.curveActive = false;
         this.ball.trail = [];
@@ -1841,6 +2000,7 @@ export class MatchSimulation {
   _resolveBallWallsAndGoals() {
     const r = PHYSICS.BALL_RADIUS;
     const isHalisaha = this.arena === 'halisaha' && !this.realisticRules;
+    const isSokakOrOrman = (this.arena === 'sokak' || this.arena === 'orman') && !this.realisticRules;
     const isOpenGoalLine = !isHalisaha && !this.realisticRules; // Sokak & Orman Normal Mode
     const inGoalMouthZ = Math.abs(this.ball.z) < this.pitch.goalHalfW - r * 0.25;
     const barY = this.pitch.goalHeight || 3.15;
@@ -1854,7 +2014,14 @@ export class MatchSimulation {
       const defendingTeam = attackingTeam === 'blue' ? 'red' : 'blue';
       const ltTeam = this.ball.lastTouch?.team || this.ball.lastTouchTeam || attackingTeam;
       if (ltTeam === attackingTeam) {
-        this._scheduleRestart({ kind: 'out', mode: 'gk', team: defendingTeam, exitX: this.ball.x, exitZ: this.ball.z });
+        this._scheduleRestart({
+          kind: 'out',
+          mode: 'gk',
+          team: defendingTeam,
+          exitX: this.ball.x,
+          exitZ: this.ball.z,
+          exitY: this.ball.y,
+        });
       } else {
         this._scheduleRestart({
           kind: 'corner',
@@ -1862,6 +2029,7 @@ export class MatchSimulation {
           team: attackingTeam,
           exitX: this.ball.x,
           exitZ: this.ball.z,
+          exitY: this.ball.y,
         });
       }
     };
@@ -1903,18 +2071,30 @@ export class MatchSimulation {
       }
     }
 
-    // 2. Realistic Mode open sidelines -> Taç (Throw-in)
-    if (this.realisticRules) {
+    // 2. Realistic Mode AND Sokak/Orman open sidelines -> ball escapes into map (never invisible wall!)
+    if (this.realisticRules || isSokakOrOrman) {
       if (Math.abs(this.ball.z) > this.pitch.halfW + r * 0.45) {
         const ltTeam = this.ball.lastTouch?.team || this.ball.lastTouchTeam || 'blue';
-        const throwTeam = ltTeam === 'blue' ? 'red' : 'blue';
-        this._scheduleRestart({
-          kind: 'throw_in',
-          mode: 'throw_in',
-          team: throwTeam,
-          exitX: this.ball.x,
-          exitZ: this.ball.z,
-        });
+        const otherTeam = ltTeam === 'blue' ? 'red' : 'blue';
+        if (isSokakOrOrman && this.ball.y >= (PHYSICS.HIGH_AUT_HEIGHT_THRESHOLD || 4.0)) {
+          this._scheduleRestart({
+            kind: 'out',
+            mode: 'gk',
+            team: otherTeam,
+            exitX: this.ball.x,
+            exitZ: this.ball.z,
+            exitY: this.ball.y,
+          });
+        } else {
+          this._scheduleRestart({
+            kind: 'throw_in',
+            mode: 'throw_in',
+            team: otherTeam,
+            exitX: this.ball.x,
+            exitZ: this.ball.z,
+            exitY: this.ball.y,
+          });
+        }
       }
       return;
     }
@@ -2221,6 +2401,7 @@ export class MatchSimulation {
         round2(p.gkJumpTimer || 0),
         p.gkHasBall ? 1 : 0,
         p.gkBallMode || '',
+        p.gkDiveMode === 'low_corner_parry' ? 1 : 0,
       ]),
       b: [
         round2(this.ball.x),
@@ -2280,6 +2461,7 @@ export class MatchSimulation {
       if (d[9] !== undefined) p.gkJumpTimer = d[9];
       if (d[10] !== undefined) p.gkHasBall = Boolean(d[10]);
       if (d[11] !== undefined) p.gkBallMode = d[11] || null;
+      if (d[12] !== undefined) p.gkDiveMode = d[12] ? 'low_corner_parry' : (p.gkDiveMode === 'low_corner_parry' ? null : p.gkDiveMode);
     }
 
     if (corr.b) {

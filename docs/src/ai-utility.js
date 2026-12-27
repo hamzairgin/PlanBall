@@ -4,7 +4,7 @@ import {
   PHYSICS,
   TIMINGS,
   isInOpponentPenaltyBox,
-} from './constants.js?v=20261228_passdribble_ai';
+} from './constants.js?v=20261228_kickoff_parry_funaut';
 import {
   buildPlanFromAim,
   clamp,
@@ -14,7 +14,7 @@ import {
   minDistToCurve,
   minDistToSegment,
   resolveCornerBevel,
-} from './math.js?v=20261228_passdribble_ai';
+} from './math.js?v=20261228_kickoff_parry_funaut';
 
 const GRID_COLS = 7;
 const GRID_ROWS = 5;
@@ -394,12 +394,48 @@ export class OutfieldUtilityAI {
     const owner = ctx.owner;
     const bp = ctx.ballPred;
 
-    // 1. Own team has possession (Attacking): distinguish PASS vs DRIBBLE vs SHOOT intent
+    // 1. Own team has possession (Attacking): distinguish Kickoff, PASS vs DRIBBLE vs SHOOT intent
     if (ctx.ownTeamHasBall) {
       let carrier = owner && owner.role === 'outfield' ? owner : null;
       if (carrier) {
         roles.set(carrier.id, 'carrier');
         ctx.presser = carrier;
+      }
+
+      // Explicit Kickoff (Santra) AI rule: lock closest trailing/lateral outfield teammate into RECEIVE_PASS
+      if (sim.isKickoffTurn && carrier && carrier.isBot && n >= 2) {
+        let kickMate = null;
+        let bestKickScore = Infinity;
+        for (let i = 0; i < n; i++) {
+          const m = teamOut[i];
+          if (m.id === carrier.id) continue;
+          const d = dist2D(carrier.x, carrier.z, m.x, m.z);
+          const forwardPenalty = (m.x - carrier.x) * ctx.attackDir > 1.0 ? 4.0 : 0;
+          const s = d + forwardPenalty;
+          if (s < bestKickScore) {
+            bestKickScore = s;
+            kickMate = m;
+          }
+        }
+        if (kickMate) {
+          ctx.carrierIntent = 'pass';
+          this._passP0.x = carrier.x;
+          this._passP0.z = carrier.z;
+          this._passP2.x = kickMate.x;
+          this._passP2.z = kickMate.z;
+          ctx.passPlan = { p0: this._passP0, p2: this._passP2 };
+          if (kickMate.isBot) {
+            ctx.passTargetBot = kickMate;
+            roles.set(kickMate.id, 'receive_pass');
+          }
+        }
+        for (let i = 0; i < n; i++) {
+          const p = teamOut[i];
+          if (p.id === carrier.id) continue;
+          if (kickMate && kickMate.isBot && p.id === kickMate.id) continue;
+          roles.set(p.id, 'support');
+        }
+        return;
       }
 
       const ownerPlan = owner ? owner.plan : null;
@@ -982,25 +1018,68 @@ export class OutfieldUtilityAI {
     const mates = ctx.teamOutfield;
     const profile = ctx.profile;
 
-    // 0. Kickoff (Santra): always open with a controlled pass to a teammate
-    if (sim.isKickoffTurn && mates.length > 1) {
-      let bestMate = null;
-      let bestD = Infinity;
-      for (let i = 0; i < mates.length; i++) {
-        const m = mates[i];
-        if (m.id === bot.id) continue;
-        const d = dist2D(bot.x, bot.z, m.x, m.z);
-        if (d < bestD) { bestD = d; bestMate = m; }
-      }
-      if (bestMate) {
+    // 0. Kickoff (Santra): always pass cleanly directly to a real teammate's feet (never empty space!)
+    if (sim.isKickoffTurn) {
+      if (mates.length > 1) {
+        let bestMate = ctx.passTargetBot && ctx.passTargetBot.id !== bot.id ? ctx.passTargetBot : null;
+        if (!bestMate) {
+          let bestScore = Infinity;
+          for (let i = 0; i < mates.length; i++) {
+            const m = mates[i];
+            if (m.id === bot.id) continue;
+            const d = dist2D(bot.x, bot.z, m.x, m.z);
+            const forwardPenalty = (m.x - bot.x) * ad > 1.0 ? 4.0 : 0;
+            if (d + forwardPenalty < bestScore) {
+              bestScore = d + forwardPenalty;
+              bestMate = m;
+            }
+          }
+        }
+        if (bestMate) {
+          const passDist = dist2D(bot.x, bot.z, bestMate.x, bestMate.z);
+          const kickSpeed = clamp(passDist * 1.45, 7.6, 10.6);
+          this._scratchP0.x = bot.x;
+          this._scratchP0.z = bot.z;
+          this._scratchTarget.x = bestMate.x;
+          this._scratchTarget.z = bestMate.z;
+          const kickPass = buildPlanFromAim(this._scratchP0, this._scratchTarget, 'pass', pitch, 0, 0, kickSpeed);
+          if (kickPass) {
+            bot.aiLastAction = 'pass';
+            this._lastChosenAction = 'pass';
+            this._lastPassTargetMate = bestMate;
+            return kickPass;
+          }
+        }
+      } else {
+        // 2v2 fallback (no other outfield teammate): clean back-pass to own GK, else controlled dribble touch
+        let ownGk = null;
+        for (let i = 0; i < sim.players.length; i++) {
+          const pl = sim.players[i];
+          if (pl.team === bot.team && pl.role === 'gk') { ownGk = pl; break; }
+        }
+        if (ownGk && dist2D(bot.x, bot.z, ownGk.x, ownGk.z) <= PHYSICS.MAX_PASS_RANGE * 0.9) {
+          this._scratchP0.x = bot.x;
+          this._scratchP0.z = bot.z;
+          this._scratchTarget.x = ownGk.x;
+          this._scratchTarget.z = ownGk.z;
+          const backPass = buildPlanFromAim(this._scratchP0, this._scratchTarget, 'pass', pitch, 0, 0, 9.0);
+          if (backPass) {
+            bot.aiLastAction = 'pass';
+            this._lastChosenAction = 'pass';
+            this._lastPassTargetMate = ownGk;
+            return backPass;
+          }
+        }
         this._scratchP0.x = bot.x;
         this._scratchP0.z = bot.z;
-        this._scratchTarget.x = bestMate.plan && bestMate.plan.p2 ? bestMate.plan.p2.x : bestMate.x;
-        this._scratchTarget.z = bestMate.plan && bestMate.plan.p2 ? bestMate.plan.p2.z : bestMate.z;
-        const kickPass = buildPlanFromAim(this._scratchP0, this._scratchTarget, 'pass', pitch, 0, 0);
-        if (kickPass) {
-          bot.aiLastAction = 'pass';
-          return kickPass;
+        this._scratchTarget.x = clamp(bot.x + ad * 2.2, -pitch.halfL + 1.8, pitch.halfL - 1.8);
+        this._scratchTarget.z = clamp(bot.z + 2.4, -pitch.halfW + 1.5, pitch.halfW - 1.5);
+        const touch = buildPlanFromAim(this._scratchP0, this._scratchTarget, 'dribble', pitch, 0, 0);
+        if (touch) {
+          bot.aiLastAction = 'dribble';
+          this._lastChosenAction = 'dribble';
+          this._lastPassTargetMate = null;
+          return touch;
         }
       }
     }

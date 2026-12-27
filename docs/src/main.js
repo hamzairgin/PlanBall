@@ -1,7 +1,7 @@
 // Main application controller wiring menus, Training Mode, Dual-Channel PeerJS 60 FPS Multiplayer,
 // interactive Ball Strike Point widget, and FPS & Ping telemetry.
-import * as THREE from '../vendor/three.module.js?v=20261228_passdribble_ai';
-import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_passdribble_ai';
+import * as THREE from '../vendor/three.module.js?v=20261228_kickoff_parry_funaut';
+import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_kickoff_parry_funaut';
 import {
   BOOT_COLORS,
   DEFAULT_TEAM_KITS,
@@ -16,14 +16,14 @@ import {
   pickContrastingKit,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_passdribble_ai';
-import { MatchSimulation } from './simulation.js?v=20261228_passdribble_ai';
-import { GameRenderer } from './renderer.js?v=20261228_passdribble_ai';
-import { InputController } from './input.js?v=20261228_passdribble_ai';
-import { ArcadeAudio } from './audio.js?v=20261228_passdribble_ai';
-import { PeerMultiplayer } from './network.js?v=20261228_passdribble_ai';
-import { buildPlanFromAim } from './math.js?v=20261228_passdribble_ai';
-import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_passdribble_ai';
+} from './kits.js?v=20261228_kickoff_parry_funaut';
+import { MatchSimulation } from './simulation.js?v=20261228_kickoff_parry_funaut';
+import { GameRenderer } from './renderer.js?v=20261228_kickoff_parry_funaut';
+import { InputController } from './input.js?v=20261228_kickoff_parry_funaut';
+import { ArcadeAudio } from './audio.js?v=20261228_kickoff_parry_funaut';
+import { PeerMultiplayer } from './network.js?v=20261228_kickoff_parry_funaut';
+import { buildPlanFromAim } from './math.js?v=20261228_kickoff_parry_funaut';
+import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_kickoff_parry_funaut';
 import {
   ROUND_KEYS,
   createTournament,
@@ -31,7 +31,7 @@ import {
   getPlayerCurrentMatch,
   getTeamById,
   recordPlayerMatchAndAdvance,
-} from './tournament.js?v=20261228_passdribble_ai';
+} from './tournament.js?v=20261228_kickoff_parry_funaut';
 import {
   subscribeAuthState,
   signInWithGoogle,
@@ -46,8 +46,8 @@ import {
   fetchLeaderboard,
   resetAllLeaderboardStats,
   refreshUserProfile,
-} from '../firebase-auth.js?v=20261228_passdribble_ai';
-import { validateUsername } from '../profanity-filter.js?v=20261228_passdribble_ai';
+} from '../firebase-auth.js?v=20261228_kickoff_parry_funaut';
+import { validateUsername } from '../profanity-filter.js?v=20261228_kickoff_parry_funaut';
 
 const $ = (id) => document.getElementById(id);
 
@@ -968,27 +968,42 @@ function processEvents(events, pitch) {
       renderer.addShake(0.35);
     } else if (ev.type === 'save') {
       audio.playSave();
-      renderer.spawnBurst(ev.x, ev.z, 0x51cf66, 12, 5.2);
-      renderer.addShake(0.3);
+      renderer.spawnBurst(ev.x, ev.z, ev.parry ? 0xffe066 : 0x51cf66, ev.parry ? 16 : 12, ev.parry ? 6.4 : 5.2);
+      renderer.addShake(ev.parry ? 0.36 : 0.3);
     } else if (ev.type === 'gk_jump') {
       audio.playBounce();
     } else if (ev.type === 'restart_banner') {
-      audio.playWhistle();
       const splash = $('goal-splash');
-      splash.classList.remove('is-assist-splash');
+      splash.classList.remove('is-assist-splash', 'is-fun-aut', 'is-fun-orman', 'is-fun-sokak');
       const teamLabel =
         ev.team === 'red'
           ? state.sim?.redTeamName || t('hud_team_red')
           : state.sim?.blueTeamName || t('hud_team_blue');
-      if (ev.kind === 'throw_in') {
-        $('goal-splash-text').textContent = t('restart_throw_in');
-        $('goal-splash-sub').textContent = t('restart_sub_throw', { team: teamLabel });
-      } else if (ev.kind === 'corner') {
-        $('goal-splash-text').textContent = t('restart_corner');
-        $('goal-splash-sub').textContent = t('restart_sub_corner', { team: teamLabel });
+      if (ev.funEvent === 'tree_stuck') {
+        audio.playTreeRustle();
+        renderer.spawnBurst(ev.x ?? 0, ev.z ?? 0, 0x40c057, 16, 6.2);
+        splash.classList.add('is-fun-aut', 'is-fun-orman');
+        $('goal-splash-text').textContent = t('fun_aut_orman');
+        $('goal-splash-sub').textContent = t('fun_aut_orman_sub');
+      } else if (ev.funEvent === 'window_break') {
+        audio.playGlassShatter();
+        renderer.spawnBurst(ev.x ?? 0, ev.z ?? 0, 0xc5f6fa, 18, 7.2);
+        renderer.addShake(0.42);
+        splash.classList.add('is-fun-aut', 'is-fun-sokak');
+        $('goal-splash-text').textContent = t('fun_aut_sokak');
+        $('goal-splash-sub').textContent = t('fun_aut_sokak_sub');
       } else {
-        $('goal-splash-text').textContent = t('restart_out');
-        $('goal-splash-sub').textContent = t('restart_sub_gk', { team: teamLabel });
+        audio.playWhistle();
+        if (ev.kind === 'throw_in') {
+          $('goal-splash-text').textContent = t('restart_throw_in');
+          $('goal-splash-sub').textContent = t('restart_sub_throw', { team: teamLabel });
+        } else if (ev.kind === 'corner') {
+          $('goal-splash-text').textContent = t('restart_corner');
+          $('goal-splash-sub').textContent = t('restart_sub_corner', { team: teamLabel });
+        } else {
+          $('goal-splash-text').textContent = t('restart_out');
+          $('goal-splash-sub').textContent = t('restart_sub_gk', { team: teamLabel });
+        }
       }
       $('goal-splash-assist').classList.add('hidden');
       splash.classList.remove('hidden');
@@ -996,7 +1011,7 @@ function processEvents(events, pitch) {
       audio.playBounce();
       state.autBannerUntil = Date.now() + 1400;
       const splash = $('goal-splash');
-      splash.classList.remove('is-assist-splash');
+      splash.classList.remove('is-assist-splash', 'is-fun-aut', 'is-fun-orman', 'is-fun-sokak');
       $('goal-splash-text').textContent = t('splash_out_high');
       $('goal-splash-sub').textContent = t('splash_out_high_sub');
       $('goal-splash-assist').classList.add('hidden');
@@ -1007,7 +1022,7 @@ function processEvents(events, pitch) {
       updateStrikeWidgetUI(0, 0);
       state.lastCountdownInt = null;
       const splash = $('goal-splash');
-      splash.classList.remove('is-assist-splash');
+      splash.classList.remove('is-assist-splash', 'is-fun-aut', 'is-fun-orman', 'is-fun-sokak');
       $('goal-splash-text').textContent = t('splash_halftime');
       $('goal-splash-sub').textContent = t('splash_halftime_sub');
       $('goal-splash-assist').classList.add('hidden');
@@ -1018,7 +1033,7 @@ function processEvents(events, pitch) {
       updateStrikeWidgetUI(0, 0);
       state.lastCountdownInt = null;
       const splash = $('goal-splash');
-      splash.classList.remove('is-assist-splash');
+      splash.classList.remove('is-assist-splash', 'is-fun-aut', 'is-fun-orman', 'is-fun-sokak');
       $('goal-splash-text').textContent = t('splash_golden_goal');
       $('goal-splash-sub').textContent = t('splash_golden_goal_sub');
       $('goal-splash-assist').classList.add('hidden');
@@ -1042,11 +1057,12 @@ function processEvents(events, pitch) {
 
       if (isLocalAssister) {
         splash.classList.add('is-assist-splash');
+      splash.classList.remove('is-fun-aut', 'is-fun-orman', 'is-fun-sokak');
         titleEl.textContent = t('splash_assist_you');
         subEl.textContent = t('splash_goal_by', { name: ev.scorerName || teamLabel });
         assistEl.classList.add('hidden');
       } else {
-        splash.classList.remove('is-assist-splash');
+        splash.classList.remove('is-assist-splash', 'is-fun-aut', 'is-fun-orman', 'is-fun-sokak');
         titleEl.textContent = ev.goldenGoal ? t('splash_golden_goal') : t('splash_goal');
         subEl.textContent = ev.isOwnGoal
           ? t('splash_own_goal', { team: teamLabel })
