@@ -8,7 +8,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261228_kickoff_parry_funaut';
+} from './constants.js?v=20261228_aut_sideline_fix';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -23,14 +23,14 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261228_kickoff_parry_funaut';
+} from './math.js?v=20261228_aut_sideline_fix';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_kickoff_parry_funaut';
-import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_kickoff_parry_funaut';
+} from './kits.js?v=20261228_aut_sideline_fix';
+import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_aut_sideline_fix';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;
@@ -96,6 +96,8 @@ export class MatchSimulation {
     this.goldenGoalWon = false;
     this.isKickoffTurn = true;
     this.pendingRestart = null;
+    this.lastAutWasFun = false;
+    this.lastFunAutTime = -999;
     this.score = { blue: 0, red: 0 };
     this.kickoffTeam = 'blue';
     this.lastScorerTeam = null;
@@ -787,9 +789,23 @@ export class MatchSimulation {
     const isEscapeArena = (this.arena === 'sokak' || this.arena === 'orman') && !this.realisticRules;
     const exitY = info.exitY !== undefined ? info.exitY : this.ball.y;
     const highThreshold = PHYSICS.HIGH_AUT_HEIGHT_THRESHOLD || 4.0;
-    const isHighAut = isEscapeArena && info.kind === 'out' && exitY >= highThreshold;
-    const funEvent = isHighAut ? (this.arena === 'orman' ? 'tree_stuck' : 'window_break') : null;
-    const dur = isHighAut
+    const isGoalLineHighAut =
+      isEscapeArena &&
+      info.kind === 'out' &&
+      info.source === 'goal_line' &&
+      exitY >= highThreshold;
+    let funEvent = null;
+    if (info.kind === 'out') {
+      const cooldownReady = !this.lastAutWasFun && (this.simTime - this.lastFunAutTime) >= 25.0;
+      if (isGoalLineHighAut && cooldownReady && Math.random() < 0.3) {
+        funEvent = this.arena === 'orman' ? 'tree_stuck' : 'window_break';
+        this.lastAutWasFun = true;
+        this.lastFunAutTime = this.simTime;
+      } else {
+        this.lastAutWasFun = false;
+      }
+    }
+    const dur = funEvent
       ? (TIMINGS.FUN_AUT_BANNER_DURATION || 1.85)
       : isEscapeArena
         ? (TIMINGS.ESCAPE_RESTART_DURATION || 1.65)
@@ -2000,7 +2016,6 @@ export class MatchSimulation {
   _resolveBallWallsAndGoals() {
     const r = PHYSICS.BALL_RADIUS;
     const isHalisaha = this.arena === 'halisaha' && !this.realisticRules;
-    const isSokakOrOrman = (this.arena === 'sokak' || this.arena === 'orman') && !this.realisticRules;
     const isOpenGoalLine = !isHalisaha && !this.realisticRules; // Sokak & Orman Normal Mode
     const inGoalMouthZ = Math.abs(this.ball.z) < this.pitch.goalHalfW - r * 0.25;
     const barY = this.pitch.goalHeight || 3.15;
@@ -2016,6 +2031,7 @@ export class MatchSimulation {
       if (ltTeam === attackingTeam) {
         this._scheduleRestart({
           kind: 'out',
+          source: 'goal_line',
           mode: 'gk',
           team: defendingTeam,
           exitX: this.ball.x,
@@ -2025,6 +2041,7 @@ export class MatchSimulation {
       } else {
         this._scheduleRestart({
           kind: 'corner',
+          source: 'goal_line',
           mode: this.realisticRules ? 'corner_arc' : 'gk',
           team: attackingTeam,
           exitX: this.ball.x,
@@ -2071,30 +2088,20 @@ export class MatchSimulation {
       }
     }
 
-    // 2. Realistic Mode AND Sokak/Orman open sidelines -> ball escapes into map (never invisible wall!)
-    if (this.realisticRules || isSokakOrOrman) {
+    // 2. Realistic Mode open sidelines ONLY -> Taç (Throw-in).
+    // Sokak, Orman, and Halısaha all use solid sidelines (±Z) below!
+    if (this.realisticRules) {
       if (Math.abs(this.ball.z) > this.pitch.halfW + r * 0.45) {
         const ltTeam = this.ball.lastTouch?.team || this.ball.lastTouchTeam || 'blue';
         const otherTeam = ltTeam === 'blue' ? 'red' : 'blue';
-        if (isSokakOrOrman && this.ball.y >= (PHYSICS.HIGH_AUT_HEIGHT_THRESHOLD || 4.0)) {
-          this._scheduleRestart({
-            kind: 'out',
-            mode: 'gk',
-            team: otherTeam,
-            exitX: this.ball.x,
-            exitZ: this.ball.z,
-            exitY: this.ball.y,
-          });
-        } else {
-          this._scheduleRestart({
-            kind: 'throw_in',
-            mode: 'throw_in',
-            team: otherTeam,
-            exitX: this.ball.x,
-            exitZ: this.ball.z,
-            exitY: this.ball.y,
-          });
-        }
+        this._scheduleRestart({
+          kind: 'throw_in',
+          mode: 'throw_in',
+          team: otherTeam,
+          exitX: this.ball.x,
+          exitZ: this.ball.z,
+          exitY: this.ball.y,
+        });
       }
       return;
     }

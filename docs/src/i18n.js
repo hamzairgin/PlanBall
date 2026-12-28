@@ -75,7 +75,7 @@ export const TRANSLATIONS = {
     arena_random: '🎲 Karışık',
     arena_gercekci: '🏟️ Gerçekçi Saha',
     arena_rule_halisaha: 'Çevre telleri kapalı — top kenarlardan geri döner.',
-    arena_rule_open: 'Top saha dışına kaçabilir • Aut, Korner ve Taç aktif.',
+    arena_rule_open: 'Yanlar sabit duvar • Kale çizgisinden dışarı çıkarsa aut o kaleden, korner diğer kaleciden başlar.',
     arena_rule_random: 'Her tur farklı saha seçilir (saha kuralları geçerlidir).',
     arena_rule_gercekci: 'Duvar yok • Taç, Aut ve Korner kuralları aktif.',
 
@@ -333,7 +333,7 @@ export const TRANSLATIONS = {
     arena_random: '🎲 Random',
     arena_gercekci: '🏟️ Regulation Pitch',
     arena_rule_halisaha: 'Enclosed perimeter fence — ball rebounds off walls.',
-    arena_rule_open: 'Ball escapes out of bounds • Out, Corner & Sideline resets active.',
+    arena_rule_open: 'Solid sidelines • Any goal-line exit restarts from that GK (out) or the other GK (corner).',
     arena_rule_random: 'Random arena each round (each arena\'s rules apply).',
     arena_rule_gercekci: 'No walls • Throw-in, Goal Kick & Corner Kick active.',
 

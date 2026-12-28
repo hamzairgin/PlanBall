@@ -1,7 +1,7 @@
 // Main application controller wiring menus, Training Mode, Dual-Channel PeerJS 60 FPS Multiplayer,
 // interactive Ball Strike Point widget, and FPS & Ping telemetry.
-import * as THREE from '../vendor/three.module.js?v=20261228_kickoff_parry_funaut';
-import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_kickoff_parry_funaut';
+import * as THREE from '../vendor/three.module.js?v=20261228_aut_sideline_fix';
+import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_aut_sideline_fix';
 import {
   BOOT_COLORS,
   DEFAULT_TEAM_KITS,
@@ -16,14 +16,14 @@ import {
   pickContrastingKit,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_kickoff_parry_funaut';
-import { MatchSimulation } from './simulation.js?v=20261228_kickoff_parry_funaut';
-import { GameRenderer } from './renderer.js?v=20261228_kickoff_parry_funaut';
-import { InputController } from './input.js?v=20261228_kickoff_parry_funaut';
-import { ArcadeAudio } from './audio.js?v=20261228_kickoff_parry_funaut';
-import { PeerMultiplayer } from './network.js?v=20261228_kickoff_parry_funaut';
-import { buildPlanFromAim } from './math.js?v=20261228_kickoff_parry_funaut';
-import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_kickoff_parry_funaut';
+} from './kits.js?v=20261228_aut_sideline_fix';
+import { MatchSimulation } from './simulation.js?v=20261228_aut_sideline_fix';
+import { GameRenderer } from './renderer.js?v=20261228_aut_sideline_fix';
+import { InputController } from './input.js?v=20261228_aut_sideline_fix';
+import { ArcadeAudio } from './audio.js?v=20261228_aut_sideline_fix';
+import { PeerMultiplayer } from './network.js?v=20261228_aut_sideline_fix';
+import { buildPlanFromAim } from './math.js?v=20261228_aut_sideline_fix';
+import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_aut_sideline_fix';
 import {
   ROUND_KEYS,
   createTournament,
@@ -31,7 +31,7 @@ import {
   getPlayerCurrentMatch,
   getTeamById,
   recordPlayerMatchAndAdvance,
-} from './tournament.js?v=20261228_kickoff_parry_funaut';
+} from './tournament.js?v=20261228_aut_sideline_fix';
 import {
   subscribeAuthState,
   signInWithGoogle,
@@ -46,8 +46,8 @@ import {
   fetchLeaderboard,
   resetAllLeaderboardStats,
   refreshUserProfile,
-} from '../firebase-auth.js?v=20261228_kickoff_parry_funaut';
-import { validateUsername } from '../profanity-filter.js?v=20261228_kickoff_parry_funaut';
+} from '../firebase-auth.js?v=20261228_aut_sideline_fix';
+import { validateUsername } from '../profanity-filter.js?v=20261228_aut_sideline_fix';
 
 const $ = (id) => document.getElementById(id);
 

@@ -4,7 +4,7 @@ import {
   PHYSICS,
   TIMINGS,
   isInOpponentPenaltyBox,
-} from './constants.js?v=20261228_kickoff_parry_funaut';
+} from './constants.js?v=20261228_aut_sideline_fix';
 import {
   buildPlanFromAim,
   clamp,
@@ -14,7 +14,7 @@ import {
   minDistToCurve,
   minDistToSegment,
   resolveCornerBevel,
-} from './math.js?v=20261228_kickoff_parry_funaut';
+} from './math.js?v=20261228_aut_sideline_fix';
 
 const GRID_COLS = 7;
 const GRID_ROWS = 5;
