@@ -1,6 +1,6 @@
 // 16-Team Single-Elimination Knockout Tournament Engine ("Son 16")
-import { DEFAULT_ARENA, sanitizeArenaId } from './constants.js?v=20261228_fence_height_bounds';
-import { TEAM_KITS, isKitClash, pickContrastingKit, sanitizeKitId } from './kits.js?v=20261228_fence_height_bounds';
+import { DEFAULT_ARENA, sanitizeArenaId } from './constants.js?v=20261228_desktop_cam_topplan';
+import { TEAM_KITS, isKitClash, pickContrastingKit, sanitizeKitId } from './kits.js?v=20261228_desktop_cam_topplan';
 
 export const ROUND_KEYS = ['r16', 'qf', 'sf', 'final'];
 export const ROUND_AI_DIFFICULTY = [0.95, 1.06, 1.16, 1.26];

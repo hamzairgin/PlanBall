@@ -1,9 +1,9 @@
 // Dual-channel Zero-HoL Serverless P2P Multiplayer via PeerJS (WebRTC DataChannels)
 // - Reliable channel ('rel'): lobby updates, phase transitions, turn_start, ready, kickoff/goals
 // - Unreliable unordered channel ('fast'): 10 Hz plan previews, 18 Hz GK rail updates, 15 Hz soft corrections, ping/pong
-import { MatchSimulation } from './simulation.js?v=20261228_fence_height_bounds';
-import { DEFAULT_ARENA, sanitizeArenaId } from './constants.js?v=20261228_fence_height_bounds';
-import { clamp, round2 } from './math.js?v=20261228_fence_height_bounds';
+import { MatchSimulation } from './simulation.js?v=20261228_desktop_cam_topplan';
+import { DEFAULT_ARENA, sanitizeArenaId } from './constants.js?v=20261228_desktop_cam_topplan';
+import { clamp, round2 } from './math.js?v=20261228_desktop_cam_topplan';
 import {
   DEFAULT_APPEARANCE,
   DEFAULT_TEAM_KITS,
@@ -11,12 +11,12 @@ import {
   resolveTeamKits,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_fence_height_bounds';
+} from './kits.js?v=20261228_desktop_cam_topplan';
 import {
   createTournament,
   getMatchSetupForCurrentRound,
   recordPlayerMatchAndAdvance,
-} from './tournament.js?v=20261228_fence_height_bounds';
+} from './tournament.js?v=20261228_desktop_cam_topplan';
 
 const PEER_PREFIX = 'ppsoccer-v1-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

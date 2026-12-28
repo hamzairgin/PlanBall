@@ -4,7 +4,7 @@ import {
   PHYSICS,
   TIMINGS,
   isInOpponentPenaltyBox,
-} from './constants.js?v=20261228_fence_height_bounds';
+} from './constants.js?v=20261228_desktop_cam_topplan';
 import {
   buildPlanFromAim,
   clamp,
@@ -14,7 +14,7 @@ import {
   minDistToCurve,
   minDistToSegment,
   resolveCornerBevel,
-} from './math.js?v=20261228_fence_height_bounds';
+} from './math.js?v=20261228_desktop_cam_topplan';
 
 const GRID_COLS = 7;
 const GRID_ROWS = 5;

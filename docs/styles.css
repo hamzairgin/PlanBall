@@ -2839,3 +2839,16 @@ html, body {
   .arena-rule-notice { font-size: 9.5px; padding: 3px 8px; margin-top: 4px; }
   .modal-header-row { margin-bottom: 6px; }
 }
+
+/* Desktop-only (>=850x430, fine hover pointer): move planning countdown pill to top-center */
+@media (min-width: 850px) and (min-height: 430px) and (hover: hover) and (pointer: fine) {
+  .bottom-status-pill {
+    top: max(10px, env(safe-area-inset-top));
+    bottom: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(440px, calc(100dvw - 460px));
+    padding: 5px 12px;
+    gap: 10px;
+  }
+}
