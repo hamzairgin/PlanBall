@@ -1,7 +1,7 @@
 // Main application controller wiring menus, Training Mode, Dual-Channel PeerJS 60 FPS Multiplayer,
 // interactive Ball Strike Point widget, and FPS & Ping telemetry.
-import * as THREE from '../vendor/three.module.js?v=20261228_aut_sideline_fix';
-import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_aut_sideline_fix';
+import * as THREE from '../vendor/three.module.js?v=20261228_loftpass_training_desc';
+import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_loftpass_training_desc';
 import {
   BOOT_COLORS,
   DEFAULT_TEAM_KITS,
@@ -16,14 +16,14 @@ import {
   pickContrastingKit,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_aut_sideline_fix';
-import { MatchSimulation } from './simulation.js?v=20261228_aut_sideline_fix';
-import { GameRenderer } from './renderer.js?v=20261228_aut_sideline_fix';
-import { InputController } from './input.js?v=20261228_aut_sideline_fix';
-import { ArcadeAudio } from './audio.js?v=20261228_aut_sideline_fix';
-import { PeerMultiplayer } from './network.js?v=20261228_aut_sideline_fix';
-import { buildPlanFromAim } from './math.js?v=20261228_aut_sideline_fix';
-import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_aut_sideline_fix';
+} from './kits.js?v=20261228_loftpass_training_desc';
+import { MatchSimulation } from './simulation.js?v=20261228_loftpass_training_desc';
+import { GameRenderer } from './renderer.js?v=20261228_loftpass_training_desc';
+import { InputController } from './input.js?v=20261228_loftpass_training_desc';
+import { ArcadeAudio } from './audio.js?v=20261228_loftpass_training_desc';
+import { PeerMultiplayer } from './network.js?v=20261228_loftpass_training_desc';
+import { buildPlanFromAim } from './math.js?v=20261228_loftpass_training_desc';
+import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_loftpass_training_desc';
 import {
   ROUND_KEYS,
   createTournament,
@@ -31,7 +31,7 @@ import {
   getPlayerCurrentMatch,
   getTeamById,
   recordPlayerMatchAndAdvance,
-} from './tournament.js?v=20261228_aut_sideline_fix';
+} from './tournament.js?v=20261228_loftpass_training_desc';
 import {
   subscribeAuthState,
   signInWithGoogle,
@@ -46,8 +46,8 @@ import {
   fetchLeaderboard,
   resetAllLeaderboardStats,
   refreshUserProfile,
-} from '../firebase-auth.js?v=20261228_aut_sideline_fix';
-import { validateUsername } from '../profanity-filter.js?v=20261228_aut_sideline_fix';
+} from '../firebase-auth.js?v=20261228_loftpass_training_desc';
+import { validateUsername } from '../profanity-filter.js?v=20261228_loftpass_training_desc';
 
 const $ = (id) => document.getElementById(id);
 
@@ -448,11 +448,17 @@ function syncSizePills(size) {
   });
 }
 
+function isTrainingPracticeMatch() {
+  return state.mode === 'training' && !state.isTournamentMatch;
+}
+
 function getArenaRuleText(arenaId) {
+  if (arenaId === 'sokak') return t('arena_rule_sokak');
   if (arenaId === 'halisaha') return t('arena_rule_halisaha');
+  if (arenaId === 'orman') return t('arena_rule_orman');
   if (arenaId === 'gercekci') return t('arena_rule_gercekci');
   if (arenaId === 'random') return t('arena_rule_random');
-  return t('arena_rule_open');
+  return t('arena_rule_sokak');
 }
 
 function updateArenaRuleNotices() {
@@ -1078,10 +1084,10 @@ function processEvents(events, pitch) {
       }
       splash.classList.remove('hidden');
 
-      // Hold stats ONLY in local memory until normal full-time match completion!
+      // Hold stats ONLY in local memory until normal full-time match completion (NEVER in Training Mode!).
       if (state.lastGoalEventKey !== goalKey) {
         state.lastGoalEventKey = goalKey;
-        if (!state.auth.isGuest && state.auth.user?.uid) {
+        if (!isTrainingPracticeMatch() && !state.auth.isGuest && state.auth.user?.uid) {
           if (isLocalScorer) state.pendingMatchStats.goals += 1;
           if (isLocalAssister) state.pendingMatchStats.assists += 1;
         }
@@ -1280,8 +1286,9 @@ function updateHud(snap) {
     }
     $('end-screen').classList.remove('hidden');
 
-    // Solo / normal match commits immediately; co-op tournament commits on tournament_match_result
-    if ((!isTourn || !isOnline) && !state.matchStatRecorded && !state.auth.isGuest && state.auth.user?.uid && me) {
+    // Solo tournament / online normal match commits immediately; co-op tournament commits on tournament_match_result.
+    // Pure Training Mode (Antrenman) is strictly excluded from rankings/leaderboard/career stats.
+    if (!isTrainingPracticeMatch() && (!isTourn || !isOnline) && !state.matchStatRecorded && !state.auth.isGuest && state.auth.user?.uid && me) {
       state.matchStatRecorded = true;
       state.matchCompletedNormally = true;
       const toCommit = {
@@ -1289,6 +1296,7 @@ function updateHud(snap) {
         assists: state.pendingMatchStats.assists,
         won: winTeam !== 'draw' && me.team === winTeam,
         tournamentWon: isChamp,
+        isTraining: false,
       };
       state.pendingMatchStats = { goals: 0, assists: 0 };
       commitCompletedMatchStats(state.auth.user.uid, toCommit);

@@ -8,7 +8,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261228_aut_sideline_fix';
+} from './constants.js?v=20261228_loftpass_training_desc';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -23,14 +23,14 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261228_aut_sideline_fix';
+} from './math.js?v=20261228_loftpass_training_desc';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_aut_sideline_fix';
-import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_aut_sideline_fix';
+} from './kits.js?v=20261228_loftpass_training_desc';
+import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_loftpass_training_desc';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;
@@ -148,6 +148,7 @@ export class MatchSimulation {
       topspin: 0.0,
       spin: 0,
       outHighEmitted: false,
+      loftedPass: false,
       escapeStuck: false,
       escapeBaseY: 0,
       trail: [],
@@ -1087,6 +1088,7 @@ export class MatchSimulation {
       }
     }
     this.ball.curveActive = false;
+    this.ball.loftedPass = false;
     this.ball.trail = [];
     this._emit('phase_plan', { turn: this.turnNumber });
   }
@@ -1185,6 +1187,69 @@ export class MatchSimulation {
     this.ball.lastTouchTeam = player.team;
   }
 
+  /**
+   * Zero-allocation corridor & proximity threat evaluator for smart ground vs. lofted passes.
+   * Returns { speed, vy, lofted: true } when an opposing player presses close to the passer
+   * or sits inside the pass corridor; returns null for a crisp ground pass on clear lanes.
+   */
+  _evaluateSmartPassLoft(passer, plan, tableLength) {
+    if (!passer || !plan || !plan.p0 || !plan.p2) return null;
+    const ax = plan.p0.x;
+    const az = plan.p0.z;
+    const bx = plan.p2.x;
+    const bz = plan.p2.z;
+    const abx = bx - ax;
+    const abz = bz - az;
+    const abLenSq = abx * abx + abz * abz;
+    const distAB = Math.sqrt(abLenSq);
+    if (distAB < 2.2) return null;
+
+    const isGkPasser = passer.role === 'gk';
+    const pressRadius = isGkPasser ? 3.6 : 2.95;
+    const pressLane = isGkPasser ? 2.3 : 2.05;
+    let blocked = false;
+    let hasOriginPress = false;
+    let worstU = 0.5;
+    let worstDistFromMid = -1;
+
+    const players = this.players;
+    for (let i = 0; i < players.length; i++) {
+      const opp = players[i];
+      if (opp.team === passer.team) continue;
+      const dOrigin = Math.hypot(opp.x - ax, opp.z - az);
+      if (opp.role === 'gk' && !(distAB <= 9.5 && dOrigin < 6.0)) continue;
+
+      const t = ((opp.x - ax) * abx + (opp.z - az) * abz) / abLenSq;
+      const dLane = minDistToSegment(ax, az, bx, bz, opp.x, opp.z);
+      const isOriginPress = dOrigin <= pressRadius && t >= -0.05 && t <= 0.85 && dLane <= pressLane;
+      const isLaneBlocker = t >= 0.08 && t <= 0.88 && dLane <= 1.75;
+      if (isOriginPress || isLaneBlocker) {
+        blocked = true;
+        if (isOriginPress) hasOriginPress = true;
+        // Account for blocker's front collision edge when pressing near the passer
+        const dFront = Math.max(0.85, dOrigin - (opp.radius + PHYSICS.BALL_RADIUS + 0.15));
+        const uEff = isOriginPress ? clamp(dFront / Math.max(1, distAB), 0.12, 0.85) : clamp(t, 0.22, 0.78);
+        const edgeDist = Math.abs(uEff - 0.5);
+        if (edgeDist > worstDistFromMid) {
+          worstDistFromMid = edgeDist;
+          worstU = uEff;
+        }
+      }
+    }
+
+    if (!blocked) return null;
+
+    const g = PHYSICS.GRAVITY;
+    const y0 = PHYSICS.BALL_RADIUS;
+    const hClear = PHYSICS.PLAYER_HEIGHT + 0.52;
+    const tReq = Math.sqrt((2 * (hClear - y0)) / Math.max(0.12, g * worstU * (1 - worstU)));
+    const T = clamp(tReq, hasOriginPress ? 1.04 : 0.78, hasOriginPress ? 1.24 : 1.12);
+    const speed = clamp(tableLength / T, hasOriginPress ? 5.2 : 5.8, hasOriginPress ? 10.2 : PHYSICS.PASS_MAX_SPEED);
+    const tAct = tableLength / speed;
+    const vy = clamp(0.5 * g * tAct, hasOriginPress ? 13.4 : 9.8, 16.2);
+    return { speed, vy, lofted: true };
+  }
+
   _launchBallCurve(player, plan, eventType = null) {
     const table = buildArcLengthTable(plan.p0, plan.p1, plan.p2, 36);
     const isShoot = plan.action === 'shoot' || plan.action === 'first_time_shot';
@@ -1197,6 +1262,21 @@ export class MatchSimulation {
       plan.goalDistFrac !== undefined ? plan.goalDistFrac : null
     );
 
+    let isLoftedPass = false;
+    if (!isShoot && plan.action === 'pass') {
+      const smartLoft = this._evaluateSmartPassLoft(player, plan, table.totalLength);
+      if (smartLoft) {
+        if (lp.vy < smartLoft.vy) {
+          lp.speed = smartLoft.speed;
+          lp.vy = smartLoft.vy;
+          lp.backspin = Math.max(lp.backspin, 0.55);
+        }
+        isLoftedPass = true;
+      } else {
+        isLoftedPass = lp.vy >= 5.5;
+      }
+    }
+
     const startSample = table.sampleAtDistance(0.1);
     if (player.role === 'gk') {
       player.gkHasBall = false;
@@ -1208,6 +1288,7 @@ export class MatchSimulation {
     this.ball.kickImmunityId = player.id;
     this.ball.kickImmunityTimer = PHYSICS.KICK_IMMUNITY_TIME;
     this.ball.curveActive = true;
+    this.ball.loftedPass = isLoftedPass;
     this.ball.curveTable = table;
     this.ball.curveDist = 0.05;
     this.ball.curveSpeed = lp.speed;
@@ -1227,7 +1308,7 @@ export class MatchSimulation {
       z: this.ball.z,
       power: lp.powerFrac,
       curved: Math.abs(plan.hitX || 0) > 0.12,
-      chipped: (plan.hitY || 0) < -0.2,
+      chipped: Boolean((plan.hitY || 0) < -0.2 || isLoftedPass),
     });
   }
 
@@ -1902,6 +1983,7 @@ export class MatchSimulation {
 
         this.ball.ownerId = gk.id;
         this.ball.curveActive = false;
+        this.ball.loftedPass = false;
         this.ball.trail = [];
         this.ball.vx = 0;
         this.ball.vz = 0;
@@ -1968,8 +2050,14 @@ export class MatchSimulation {
         }
       }
 
-      if (this.ball.y > PHYSICS.PLAYER_HEIGHT) continue;
-      const minDist = p.radius + PHYSICS.BALL_RADIUS + 0.14;
+      const isCushionableLoft =
+        this.ball.loftedPass &&
+        this.ball.vy <= 1.2 &&
+        this.ball.lastTouchTeam === p.team &&
+        this.ball.lastTouch?.playerId !== p.id &&
+        this.ball.y <= PHYSICS.PLAYER_HEIGHT + 0.35;
+      if (this.ball.y > PHYSICS.PLAYER_HEIGHT && !isCushionableLoft) continue;
+      const minDist = p.radius + PHYSICS.BALL_RADIUS + (isCushionableLoft ? 0.34 : 0.14);
       if (dist < minDist) {
         const ballSpd = Math.hypot(this.ball.vx, this.ball.vz);
         // Very fast rocket shots bounce off defenders' bodies cleanly instead of magically gluing
@@ -1992,6 +2080,7 @@ export class MatchSimulation {
           this.ball.vx *= 0.72;
           this.ball.vz *= 0.72;
           this.ball.curveActive = false;
+          this.ball.loftedPass = false;
           this._recordBallTouch(p);
           p.bumpAnim = 1.0;
           this._emit('bump', { x: this.ball.x, z: this.ball.z, intensity: 0.7 });
@@ -2004,6 +2093,10 @@ export class MatchSimulation {
           this.ball.ownerId = p.id;
           this._recordBallTouch(p);
           this.ball.curveActive = false;
+          this.ball.loftedPass = false;
+          this.ball.vx = 0;
+          this.ball.vz = 0;
+          this.ball.vy = 0;
           this.ball.trail = [];
           this._snapBallToOwner(p);
           p.kickAnim = 0.55;
@@ -2322,7 +2415,8 @@ export class MatchSimulation {
         }
       }
       const chosen = bestTarget || { x: mates[0].x, z: mates[0].z };
-      gk.plan = buildPlanFromAim({ x: gk.x, z: gk.z }, chosen, 'pass', this.pitch, 0, bestTarget ? -0.15 : -0.35);
+      // Neutral hitY=0 so _launchBallCurve auto-selects ground pass (clear lane) or lofted pass (pressured/blocked)!
+      gk.plan = buildPlanFromAim({ x: gk.x, z: gk.z }, chosen, 'pass', this.pitch, 0, 0);
       gk.ready = true;
     }
   }

@@ -23,8 +23,8 @@ import {
   getDocs,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
-import { validateUsername } from './profanity-filter.js?v=20261228_aut_sideline_fix';
-import { DEFAULT_APPEARANCE, sanitizeAppearance } from './src/kits.js?v=20261228_aut_sideline_fix';
+import { validateUsername } from './profanity-filter.js?v=20261228_loftpass_training_desc';
+import { DEFAULT_APPEARANCE, sanitizeAppearance } from './src/kits.js?v=20261228_loftpass_training_desc';
 
 const firebaseConfig = {
   apiKey: "AIzaSyCqb0qtyTY8EctREa4BSlB21nIYhT7fblE",
@@ -523,7 +523,8 @@ export async function saveUserAppearance(rawAppearance) {
   }
 }
 
-export async function commitCompletedMatchStats(uid, { goals = 0, assists = 0, won = false, tournamentWon = false } = {}) {
+export async function commitCompletedMatchStats(uid, { goals = 0, assists = 0, won = false, tournamentWon = false, isTraining = false } = {}) {
+  if (isTraining) return { ok: false, skipped: true, reason: 'training' };
   const user = auth?.currentUser;
   if (!user || user.isAnonymous || !db || (uid && uid !== user.uid)) return { ok: false, skipped: true };
   const safeGoals = Math.max(0, Math.round(Number(goals) || 0));

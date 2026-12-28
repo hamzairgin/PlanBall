@@ -4,7 +4,7 @@ import {
   PHYSICS,
   TIMINGS,
   isInOpponentPenaltyBox,
-} from './constants.js?v=20261228_aut_sideline_fix';
+} from './constants.js?v=20261228_loftpass_training_desc';
 import {
   buildPlanFromAim,
   clamp,
@@ -14,7 +14,7 @@ import {
   minDistToCurve,
   minDistToSegment,
   resolveCornerBevel,
-} from './math.js?v=20261228_aut_sideline_fix';
+} from './math.js?v=20261228_loftpass_training_desc';
 
 const GRID_COLS = 7;
 const GRID_ROWS = 5;
