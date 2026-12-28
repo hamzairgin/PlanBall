@@ -1,5 +1,6 @@
 // Deterministic simultaneous turn-based football simulation + intelligent AI bots
 import {
+  ARENA_END_FENCES,
   BOT_NAMES,
   PHYSICS,
   RULES,
@@ -8,7 +9,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261228_loftpass_training_desc';
+} from './constants.js?v=20261228_fence_height_bounds';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -23,14 +24,14 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261228_loftpass_training_desc';
+} from './math.js?v=20261228_fence_height_bounds';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_loftpass_training_desc';
-import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_loftpass_training_desc';
+} from './kits.js?v=20261228_fence_height_bounds';
+import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_fence_height_bounds';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;
@@ -1754,6 +1755,9 @@ export class MatchSimulation {
       }
     }
 
+    const prevBallX = this.ball.x;
+    const prevBallY = this.ball.y;
+
     // 3. Advance the ball
     const owner = this.ball.ownerId ? this.getPlayer(this.ball.ownerId) : null;
     if (owner) {
@@ -1826,7 +1830,7 @@ export class MatchSimulation {
       this._resolveBallGoalposts();
       this._resolveBallGoalkeepers();
       this._resolveBallOutfieldPickups();
-      this._resolveBallWallsAndGoals();
+      this._resolveBallWallsAndGoals(prevBallX, prevBallY);
     }
   }
 
@@ -2106,10 +2110,11 @@ export class MatchSimulation {
     }
   }
 
-  _resolveBallWallsAndGoals() {
+  _resolveBallWallsAndGoals(prevBallX = this.ball.x, prevBallY = this.ball.y) {
     const r = PHYSICS.BALL_RADIUS;
     const isHalisaha = this.arena === 'halisaha' && !this.realisticRules;
     const isOpenGoalLine = !isHalisaha && !this.realisticRules; // Sokak & Orman Normal Mode
+    const fenceCfg = isOpenGoalLine ? ARENA_END_FENCES[this.arena] : null;
     const inGoalMouthZ = Math.abs(this.ball.z) < this.pitch.goalHalfW - r * 0.25;
     const barY = this.pitch.goalHeight || 3.15;
     const crossingLeft = this.ball.x < -this.pitch.halfL - r * 0.35;
@@ -2174,10 +2179,41 @@ export class MatchSimulation {
         }
         handleGoalLineExit(crossingLeft);
         return;
-      } else if (this.realisticRules || isOpenGoalLine) {
-        // Entire opposite goal-line ends act as open goal-line exits on Realistic, Sokak & Orman!
+      } else if (this.realisticRules) {
+        // Entire opposite goal-line ends act as open goal-line exits on Realistic Mode!
         handleGoalLineExit(crossingLeft);
         return;
+      }
+    }
+
+    // 1b. Sokak (wire fence) & Orman (wooden fence) height-gated endline collision beside the goals
+    if (isOpenGoalLine && fenceCfg && !inGoalMouthZ) {
+      const fenceX = this.pitch.halfL + fenceCfg.xOffset;
+      const contactX = fenceX - r;
+      const absX = Math.abs(this.ball.x);
+      const absPrevX = Math.abs(prevBallX);
+      if (absX >= contactX) {
+        // Swept height at exact fence contact plane to prevent fast-shot tunneling
+        let bottomY = this.ball.y - r;
+        if (absPrevX < contactX && absX > absPrevX + 1e-5) {
+          const tCross = clamp((contactX - absPrevX) / (absX - absPrevX), 0, 1);
+          bottomY = prevBallY + (this.ball.y - prevBallY) * tCross - r;
+        }
+        if (bottomY < fenceCfg.topY && absPrevX < fenceX) {
+          // Below/at fence height: solid physical rebound back into play (NO AUT/KORNER!)
+          const signX = this.ball.x < 0 ? -1 : 1;
+          this.ball.x = signX * contactX;
+          if (signX * this.ball.vx > 0) {
+            this.ball.vx = -this.ball.vx * fenceCfg.restitution;
+            this.ball.vz *= 0.92;
+            this.ball.curveActive = false;
+            this._emit('bounce', { x: this.ball.x, z: this.ball.z });
+          }
+        } else if (absX > fenceX + r * 0.35) {
+          // Strictly above fence height: ball clears fence, escapes into street/forest, triggers AUT/KORNER!
+          handleGoalLineExit(this.ball.x < 0);
+          return;
+        }
       }
     }
 

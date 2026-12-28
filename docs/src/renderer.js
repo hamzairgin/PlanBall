@@ -1,15 +1,16 @@
 // Bright 3D overhead renderer with 3 custom procedural arenas: Sokak, Halisaha, Orman (Three.js)
-import * as THREE from '../vendor/three.module.js?v=20261228_loftpass_training_desc';
+import * as THREE from '../vendor/three.module.js?v=20261228_fence_height_bounds';
 import {
   ACTION_COLORS,
+  ARENA_END_FENCES,
   DEFAULT_ARENA,
   PHYSICS,
   TEAM_COLORS,
   getMaxRangeForAction,
   sanitizeArenaId,
-} from './constants.js?v=20261228_loftpass_training_desc';
-import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261228_loftpass_training_desc';
-import { t } from './i18n.js?v=20261228_loftpass_training_desc';
+} from './constants.js?v=20261228_fence_height_bounds';
+import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261228_fence_height_bounds';
+import { t } from './i18n.js?v=20261228_fence_height_bounds';
 import {
   DEFAULT_TEAM_KITS,
   TEAM_KITS,
@@ -17,7 +18,7 @@ import {
   buildToyCharacterMesh,
   pickGkKit,
   sanitizeKitId,
-} from './kits.js?v=20261228_loftpass_training_desc';
+} from './kits.js?v=20261228_fence_height_bounds';
 
 function createSeededRng(seed) {
   let s = seed % 2147483647;
@@ -1833,9 +1834,9 @@ export class GameRenderer {
     const W = pitch.halfW * 2;
     const gHalfW = pitch.goalHalfW;
     const gDepth = pitch.goalDepth;
-    const wallH = 1.04;
-    const wallT = 0.36;
-    const fenceH = 1.65;
+    const wallH = ARENA_END_FENCES.sokak.wallH;
+    const wallT = ARENA_END_FENCES.sokak.wallT;
+    const fenceH = ARENA_END_FENCES.sokak.fenceH;
     const totalWallTop = wallH + fenceH;
     const rng = createSeededRng(1042);
 
@@ -3020,7 +3021,8 @@ export class GameRenderer {
     // 3. Flush rustic wooden log & X-cross-rail perimeter fence (top -Z, left -X, right +X)
     const barkTex = this._getCached('woodBarkTex', () => createWoodBarkTexture());
     const woodMat = new THREE.MeshStandardMaterial({ map: barkTex, roughness: 0.9, color: 0xb68a62 });
-    const fenceH = 1.24;
+    const fenceH = ARENA_END_FENCES.orman.fenceH;
+    const fenceOff = ARENA_END_FENCES.orman.centerOffset;
     const postPositions = [];
 
     const addRusticFenceSpan = (cx, cz, len, isAlongX) => {
@@ -3062,18 +3064,18 @@ export class GameRenderer {
     };
 
     // Unbroken top (-Z) rustic fence flush right along top boundary
-    addRusticFenceSpan(0, -(pitch.halfW + 0.12), L + 0.24, true);
+    addRusticFenceSpan(0, -(pitch.halfW + fenceOff), L + fenceOff * 2, true);
 
     // Flush left (-X) & right (+X) fences wrapping seamlessly behind wooden log goal pockets
     const wingLen = pitch.halfW - gHalfW;
     for (const sx of [-1, 1]) {
-      const xFlush = sx * (pitch.halfL + 0.12);
+      const xFlush = sx * (pitch.halfL + fenceOff);
       const xPocket = sx * (pitch.halfL + gDepth + 0.16);
       for (const sz of [-1, 1]) {
-        addRusticFenceSpan(xFlush, sz * (gHalfW + wingLen * 0.5), wingLen + 0.12, false);
-        addRusticFenceSpan(sx * (pitch.halfL + gDepth * 0.5 + 0.08), sz * (gHalfW + 0.12), gDepth + 0.2, true);
+        addRusticFenceSpan(xFlush, sz * (gHalfW + wingLen * 0.5), wingLen + fenceOff, false);
+        addRusticFenceSpan(sx * (pitch.halfL + gDepth * 0.5 + 0.08), sz * (gHalfW + fenceOff), gDepth + 0.2, true);
       }
-      addRusticFenceSpan(xPocket, 0, gHalfW * 2 + 0.24, false);
+      addRusticFenceSpan(xPocket, 0, gHalfW * 2 + fenceOff * 2, false);
     }
 
     this._addInstancedPosts(postPositions, 0.11, fenceH + 0.1, 0x875c36, 0, this.environmentGroup);

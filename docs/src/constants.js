@@ -286,3 +286,23 @@ export const ARENAS = {
 export function sanitizeArenaId(id) {
   return ARENAS[id] ? id : DEFAULT_ARENA;
 }
+
+// Exact shared visual & physics endline fence geometry for Sokak (wire fence) and Orman (wooden fence).
+// Referenced by BOTH renderer.js (3D mesh placement) and simulation.js (height-gated rebound vs. escape).
+export const ARENA_END_FENCES = {
+  sokak: {
+    wallH: 1.04,
+    wallT: 0.36,
+    fenceH: 1.65,
+    xOffset: 0.0,               // Inner concrete wall/fence face flush at ±pitch.halfL
+    topY: 1.04 + 1.65 + 0.045,  // 2.735 — top of galvanized wire fence rail
+    restitution: 0.72,
+  },
+  orman: {
+    fenceH: 1.24,
+    centerOffset: 0.12,
+    xOffset: 0.04,              // Inner face of wooden rails/posts at ±(pitch.halfL + 0.04)
+    topY: 1.24,                 // Top height of rustic wooden fence
+    restitution: 0.68,
+  },
+};

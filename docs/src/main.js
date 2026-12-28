@@ -1,7 +1,7 @@
 // Main application controller wiring menus, Training Mode, Dual-Channel PeerJS 60 FPS Multiplayer,
 // interactive Ball Strike Point widget, and FPS & Ping telemetry.
-import * as THREE from '../vendor/three.module.js?v=20261228_loftpass_training_desc';
-import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_loftpass_training_desc';
+import * as THREE from '../vendor/three.module.js?v=20261228_fence_height_bounds';
+import { ARENAS, DEFAULT_ARENA, PHYSICS, canUseFirstTimeShot, sanitizeArenaId } from './constants.js?v=20261228_fence_height_bounds';
 import {
   BOOT_COLORS,
   DEFAULT_TEAM_KITS,
@@ -16,14 +16,14 @@ import {
   pickContrastingKit,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_loftpass_training_desc';
-import { MatchSimulation } from './simulation.js?v=20261228_loftpass_training_desc';
-import { GameRenderer } from './renderer.js?v=20261228_loftpass_training_desc';
-import { InputController } from './input.js?v=20261228_loftpass_training_desc';
-import { ArcadeAudio } from './audio.js?v=20261228_loftpass_training_desc';
-import { PeerMultiplayer } from './network.js?v=20261228_loftpass_training_desc';
-import { buildPlanFromAim } from './math.js?v=20261228_loftpass_training_desc';
-import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_loftpass_training_desc';
+} from './kits.js?v=20261228_fence_height_bounds';
+import { MatchSimulation } from './simulation.js?v=20261228_fence_height_bounds';
+import { GameRenderer } from './renderer.js?v=20261228_fence_height_bounds';
+import { InputController } from './input.js?v=20261228_fence_height_bounds';
+import { ArcadeAudio } from './audio.js?v=20261228_fence_height_bounds';
+import { PeerMultiplayer } from './network.js?v=20261228_fence_height_bounds';
+import { buildPlanFromAim } from './math.js?v=20261228_fence_height_bounds';
+import { getLang, setLang, t, applyDomTranslations } from './i18n.js?v=20261228_fence_height_bounds';
 import {
   ROUND_KEYS,
   createTournament,
@@ -31,7 +31,7 @@ import {
   getPlayerCurrentMatch,
   getTeamById,
   recordPlayerMatchAndAdvance,
-} from './tournament.js?v=20261228_loftpass_training_desc';
+} from './tournament.js?v=20261228_fence_height_bounds';
 import {
   subscribeAuthState,
   signInWithGoogle,
@@ -46,8 +46,8 @@ import {
   fetchLeaderboard,
   resetAllLeaderboardStats,
   refreshUserProfile,
-} from '../firebase-auth.js?v=20261228_loftpass_training_desc';
-import { validateUsername } from '../profanity-filter.js?v=20261228_loftpass_training_desc';
+} from '../firebase-auth.js?v=20261228_fence_height_bounds';
+import { validateUsername } from '../profanity-filter.js?v=20261228_fence_height_bounds';
 
 const $ = (id) => document.getElementById(id);
 

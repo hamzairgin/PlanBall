@@ -4,7 +4,7 @@ import {
   PHYSICS,
   TIMINGS,
   isInOpponentPenaltyBox,
-} from './constants.js?v=20261228_loftpass_training_desc';
+} from './constants.js?v=20261228_fence_height_bounds';
 import {
   buildPlanFromAim,
   clamp,
@@ -14,7 +14,7 @@ import {
   minDistToCurve,
   minDistToSegment,
   resolveCornerBevel,
-} from './math.js?v=20261228_loftpass_training_desc';
+} from './math.js?v=20261228_fence_height_bounds';
 
 const GRID_COLS = 7;
 const GRID_ROWS = 5;
