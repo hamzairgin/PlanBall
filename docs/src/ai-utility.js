@@ -4,7 +4,7 @@ import {
   PHYSICS,
   TIMINGS,
   isInOpponentPenaltyBox,
-} from './constants.js?v=20261228_desktop_cam_topplan';
+} from './constants.js?v=20261228_desktop_cam_balance';
 import {
   buildPlanFromAim,
   clamp,
@@ -14,7 +14,7 @@ import {
   minDistToCurve,
   minDistToSegment,
   resolveCornerBevel,
-} from './math.js?v=20261228_desktop_cam_topplan';
+} from './math.js?v=20261228_desktop_cam_balance';
 
 const GRID_COLS = 7;
 const GRID_ROWS = 5;

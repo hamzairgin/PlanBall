@@ -1,5 +1,5 @@
 // Bright 3D overhead renderer with 3 custom procedural arenas: Sokak, Halisaha, Orman (Three.js)
-import * as THREE from '../vendor/three.module.js?v=20261228_desktop_cam_topplan';
+import * as THREE from '../vendor/three.module.js?v=20261228_desktop_cam_balance';
 import {
   ACTION_COLORS,
   ARENA_END_FENCES,
@@ -8,9 +8,9 @@ import {
   TEAM_COLORS,
   getMaxRangeForAction,
   sanitizeArenaId,
-} from './constants.js?v=20261228_desktop_cam_topplan';
-import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261228_desktop_cam_topplan';
-import { t } from './i18n.js?v=20261228_desktop_cam_topplan';
+} from './constants.js?v=20261228_desktop_cam_balance';
+import { clamp, evalGkArc, sample3DTrajectory } from './math.js?v=20261228_desktop_cam_balance';
+import { t } from './i18n.js?v=20261228_desktop_cam_balance';
 import {
   DEFAULT_TEAM_KITS,
   TEAM_KITS,
@@ -18,7 +18,7 @@ import {
   buildToyCharacterMesh,
   pickGkKit,
   sanitizeKitId,
-} from './kits.js?v=20261228_desktop_cam_topplan';
+} from './kits.js?v=20261228_desktop_cam_balance';
 
 function createSeededRng(seed) {
   let s = seed % 2147483647;
@@ -3412,8 +3412,8 @@ export class GameRenderer {
   _applyViewOffset(w, h) {
     if (this.isMatchMode && (this.rightGutterPx > 0 || this.bottomGutterPx > 0)) {
       if (this._isDesktopViewport(w, h)) {
-        const offsetX = Math.round(this.rightGutterPx * 0.5);
-        this.camera.setViewOffset(w, h, offsetX, 0, w, h);
+        // Center the pitch cleanly horizontally on desktop (no leftward shift or bottom-pill shift)
+        this.camera.clearViewOffset();
       } else {
         const compact = this._isCompactLandscape(w, h);
         const offsetX = Math.round(this.rightGutterPx * (compact ? 0.48 : 0.5));
@@ -3444,31 +3444,31 @@ export class GameRenderer {
     const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * aspect);
 
     if (this.isMatchMode && this._isDesktopViewport(w, h)) {
-      // Desktop-only (>=850x430, fine hover pointer): zoom noticeably closer & shift lookAt northward
-      // so lower PlanBall ad boards sit cleanly near ~92% viewport height (eliminating dead bottom space),
-      // upper arena atmosphere stays richly visible, and both goals remain 100% clear of the right HUD dock.
+      // Desktop-only (>=850x430, fine hover pointer): balanced centered framing (~10% breathing room)
+      // so lower PlanBall ad boards sit cleanly around ~86-87% viewport height, upper arena atmosphere
+      // stays richly visible, pitch center is dead-center (0.500), and right goal opening stays clear of HUD.
       const tanV = Math.tan(vFov * 0.5);
       const tanH = tanV * aspect;
-      const availWFrac = Math.max(0.58, (w - this.rightGutterPx - 44) / w);
+      const availWFrac = Math.max(0.62, (w - this.rightGutterPx * 1.42) / w);
       const elev = 0.84;
       const sinE = Math.sin(elev);
       const cosE = Math.cos(elev);
 
       const zBot = pitch.halfW + 1.05;
-      const zTop = -(pitch.halfW + 2.8);
-      const approxTargetZ = -pitch.halfW * 0.25;
-      const distCornerX = (pitch.halfL + 0.8) / (availWFrac * tanH) + (pitch.halfW - approxTargetZ) * cosE;
-      const distGoalX = (pitch.halfL + (pitch.goalDepth || 2.8) + 0.8) / (availWFrac * tanH) + ((pitch.goalHalfW || 3.2) - approxTargetZ) * cosE;
+      const zTop = -(pitch.halfW + 3.2);
+      const approxTargetZ = -pitch.halfW * 0.18;
+      const distCornerX = (pitch.halfL + 1.3) / (availWFrac * tanH) + (pitch.halfW - approxTargetZ) * cosE;
+      const distGoalX = (pitch.halfL + (pitch.goalDepth || 2.8) + 1.3) / (availWFrac * tanH) + ((pitch.goalHalfW || 3.2) - approxTargetZ) * cosE;
       const halfSpanZ = (zBot - zTop) * 0.5;
-      const distZ = (halfSpanZ * sinE) / (0.74 * tanV);
+      const distZ = (halfSpanZ * sinE) / (0.65 * tanV);
       const dist = Math.max(distCornerX, distGoalX, distZ);
 
-      // Anchor zBot cleanly near ~93-94% viewport height (ndc_y = -0.88)
-      const botNdc = 0.88;
+      // Anchor zBot cleanly around ~87% viewport height (ndc_y = -0.76 -> adBoardFrac ~0.862-0.869)
+      const botNdc = 0.76;
       const targetZ = clamp(
         zBot - (dist * botNdc * tanV) / (sinE + botNdc * tanV * cosE),
         -pitch.halfW * 0.45,
-        -pitch.halfW * 0.08
+        -pitch.halfW * 0.05
       );
       this.baseCamPos.set(0, dist * sinE, targetZ + dist * cosE);
       this.baseCamTarget.set(0, -0.25, targetZ);

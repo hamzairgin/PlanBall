@@ -9,7 +9,7 @@ import {
   getPitchConfig,
   isInOpponentPenaltyBox,
   sanitizeArenaId,
-} from './constants.js?v=20261228_desktop_cam_topplan';
+} from './constants.js?v=20261228_desktop_cam_balance';
 import {
   buildArcLengthTable,
   buildPlanFromAim,
@@ -24,14 +24,14 @@ import {
   minDistToSegment,
   resolveCornerBevel,
   round2,
-} from './math.js?v=20261228_desktop_cam_topplan';
+} from './math.js?v=20261228_desktop_cam_balance';
 import {
   DEFAULT_TEAM_KITS,
   generateBotAppearance,
   sanitizeAppearance,
   sanitizeKitId,
-} from './kits.js?v=20261228_desktop_cam_topplan';
-import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_desktop_cam_topplan';
+} from './kits.js?v=20261228_desktop_cam_balance';
+import { OutfieldUtilityAI } from './ai-utility.js?v=20261228_desktop_cam_balance';
 
 function getFormations(teamSize, pitch) {
   const halfL = pitch.halfL;

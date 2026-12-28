@@ -23,8 +23,8 @@ import {
   getDocs,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
-import { validateUsername } from './profanity-filter.js?v=20261228_desktop_cam_topplan';
-import { DEFAULT_APPEARANCE, sanitizeAppearance } from './src/kits.js?v=20261228_desktop_cam_topplan';
+import { validateUsername } from './profanity-filter.js?v=20261228_desktop_cam_balance';
+import { DEFAULT_APPEARANCE, sanitizeAppearance } from './src/kits.js?v=20261228_desktop_cam_balance';
 
 const firebaseConfig = {
   apiKey: "AIzaSyCqb0qtyTY8EctREa4BSlB21nIYhT7fblE",
